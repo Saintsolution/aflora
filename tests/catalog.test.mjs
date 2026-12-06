@@ -21,6 +21,30 @@ test('extrai seis campos, todas as fotos e preserva esgotado', () => {
   assert.equal(p.images.length, 2); assert.equal(p.description, 'Descrição completa. Segundo parágrafo.');
   assert.equal(p.product_url, url); assert.equal(p.category, 'ÁGUA'); assert.equal(p.name, 'Peça');
 });
+test('aceita Product e WebPage em blocos JSON-LD separados', () => {
+  const separate = html().replace(/<script type="application\/ld\+json">.*?<\/script>/, () => {
+    const product = { '@type': 'Product', offers: { price: '87', availability: 'http://schema.org/OutOfStock' } };
+    const page = { '@type': 'WebPage', breadcrumb: { itemListElement: [{ name: 'Início' }, { name: 'ÁGUA' }, { name: 'Peça' }] } };
+    return [product, page].map(data => `<script type="application/ld+json">${JSON.stringify(data)}</script>`).join('');
+  });
+  const product = parseProduct(separate, url);
+  assert.equal(product.available, false);
+  assert.equal(product.collection, 'agua');
+  assert.equal(product.price, 87);
+});
+test('somente disponibilidade explícita é aceita', () => {
+  assert.equal(parseProduct(html('ÁGUA', 'InStock'), url).available, true);
+  assert.equal(parseProduct(html('ÁGUA', 'OutOfStock'), url).available, false);
+  assert.equal(parseProduct(html().replace('https://schema.org/OutOfStock', 'http://schema.org/OutOfStock'), url).available, false);
+  for (const invalid of ['PreOrder', '', 'InStockExtra']) {
+    assert.throws(() => parseProduct(html('ÁGUA', invalid), url), /Disponibilidade desconhecida/);
+  }
+  assert.throws(() => parseProduct(html().replace('"availability":"https://schema.org/OutOfStock"', '"other":"missing"'), url), /Disponibilidade desconhecida/);
+  assert.throws(() => parseProduct(html().replace('https://schema.org/OutOfStock', 'https://example.org/OutOfStock'), url), /Disponibilidade desconhecida/);
+});
+test('disponibilidade ambígua interrompe a extração do lote', async () => {
+  await assert.rejects(readCatalog(async (u) => u.endsWith('xml') ? sitemap : u === `${STORE}/produtos/` ? '<main/>' : html('ÁGUA', 'PreOrder')), /Disponibilidade desconhecida/);
+});
 test('categoria desconhecida não recebe coleção inventada', () => assert.equal(parseProduct(html('Outra'), url).collection, ''));
 test('sitemap inválido e URLs externas falham', () => {
   assert.throws(() => parseSitemap('<html>Erro</html>'));

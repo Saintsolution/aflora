@@ -302,7 +302,7 @@ export function AvailablePieces() {
         <div className="marquee-track">
           {loop.map((piece, index) => (
             <a
-              className="piece-item"
+              className={`piece-item${piece.available === false ? ' is-sold-out' : ''}`}
               href={getPieceLink(piece)}
               key={`${piece.id}-${index}`}
               onClick={impedirCliqueDepoisDoArraste}
@@ -322,7 +322,7 @@ export function AvailablePieces() {
                 {getProductCollectionLabel(piece) && <small>
                   Coleção {getProductCollectionLabel(piece)}
                 </small>}
-                {piece.available === false && <small>Indisponível no momento</small>}
+                {piece.available === false && <small className="sold-out">ESGOTADO</small>}
               </span>
             </a>
           ))}

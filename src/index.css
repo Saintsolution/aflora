@@ -1387,6 +1387,10 @@ section {
   opacity: 1;
 }
 
+.piece-item.is-sold-out span {
+  opacity: 1;
+}
+
 .piece-item strong {
   display: block;
   font-family: 'Playfair Display', serif;
@@ -1399,6 +1403,15 @@ section {
   font-size: 0.56rem;
   letter-spacing: 0.15em;
   text-transform: uppercase;
+}
+
+.piece-item small.sold-out,
+.collection-product-card small.sold-out {
+  display: block;
+  color: #a33d3d;
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
 }
 /* =========================================================
    CTA FINAL

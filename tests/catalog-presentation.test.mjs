@@ -25,9 +25,9 @@ test('cards mantêm preço BRL, imagem, descrição, link Nuvemshop e suprimem p
 });
 test('esgotado permanece com link de consulta e indicação que não é descrição oculta no mobile',()=>{
  const markup=ui.card({...piece,available:false});
- assert.match(markup,/<small role="status">Indisponível no momento<\/small>/);
+ assert.match(markup,/<small class="sold-out">ESGOTADO<\/small>/);
  assert.ok(markup.includes(piece.product_url));
- assert.doesNotMatch(ui.card(piece),/Indisponível/);
+ assert.doesNotMatch(ui.card(piece),/ESGOTADO/);
 });
 test('seis coleções preservadas; sem_colecao não usa universe nem recebe título inventado',()=>{
  for(const collection of ['agua','terra','fogo','ar','fe','casa']) assert.equal(ui.getProductCollection({collection}),collection);

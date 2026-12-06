@@ -32,11 +32,13 @@ export function parseListing(html) {
 
 export function parseProduct(html, url) {
   const $ = load(html);
-  const page = $('script[type="application/ld+json"]').toArray()
-    .map((el) => { try { return JSON.parse($(el).text()); } catch { return null; } })
-    .find((data) => data?.mainEntity?.['@type'] === 'Product');
-  if (!page) throw new Error(`Dados estruturados ausentes: ${url}`);
-  const product = page.mainEntity;
+  const structured = $('script[type="application/ld+json"]').toArray()
+    .map((el) => { try { return JSON.parse($(el).text()); } catch { return null; } });
+  const page = structured.find((data) => data?.mainEntity?.['@type'] === 'Product')
+    ?? structured.find((data) => data?.['@type'] === 'WebPage' && data.breadcrumb);
+  const product = page?.mainEntity?.['@type'] === 'Product' ? page.mainEntity
+    : structured.find((data) => data?.['@type'] === 'Product');
+  if (!page || !product) throw new Error(`Dados estruturados ausentes: ${url}`);
   const name = $('.js-product-name').first().text().trim();
   const descriptionNode = $('.js-product-description').first().clone();
   descriptionNode.find('script, style').remove();
@@ -56,11 +58,17 @@ export function parseProduct(html, url) {
   if (!name || !description || rawPrice == null || rawPrice === '' || !Number.isFinite(price) || price < 0 || !images.length || canonical !== url) {
     throw new Error(`Produto incompleto: ${url}`);
   }
+  const availability = product.offers?.availability;
+  const availableStates = new Map([
+    ['https://schema.org/InStock', true], ['http://schema.org/InStock', true],
+    ['https://schema.org/OutOfStock', false], ['http://schema.org/OutOfStock', false],
+  ]);
+  if (!availableStates.has(availability)) throw new Error(`Disponibilidade desconhecida: ${url}`);
   return {
     name, price, images, description, category: categoryNames.join(' / '), product_url: canonical,
     collection: matches.length === 1 ? matches[0] : '',
     // Identidade e disponibilidade são somente metadados da integração.
-    id: canonical, available: product.offers?.availability?.endsWith('/InStock') ?? false,
+    id: canonical, available: availableStates.get(availability),
   };
 }
 

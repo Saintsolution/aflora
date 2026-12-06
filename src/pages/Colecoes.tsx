@@ -92,7 +92,7 @@ export function CollectionProductCard({ piece, label }: { piece: Product; label?
           {formatPrice(Number(piece.price))}
         </strong>
 
-        {piece.available === false && <small role="status">Indisponível no momento</small>}
+        {piece.available === false && <small className="sold-out">ESGOTADO</small>}
         <span>
           {productUrl ? (
             <>
