@@ -27,7 +27,7 @@ export function Video({ video }: { video: { id: string; title: string } }) {
     const onTimeChange = (time: number) => {
       if (!active || !player) return;
       const duration = player.duration();
-      setShowStore(Number.isFinite(duration) && duration > 0 && time >= Math.max(0, duration - 10));
+      setShowStore(Number.isFinite(duration) && duration > 0 && time >= Math.max(0, duration - 15));
     };
     const queueItem: WistiaQueueItem = {
       id: video.id,
@@ -62,7 +62,7 @@ export function Video({ video }: { video: { id: string; title: string } }) {
           aria-label={video.title}
         />
         {showStore && (
-          <a className="video-page__store" href="https://lojadoaafloraatelier.lojavirtualnuvem.com.br/">
+          <a className="video-page__store" href="https://aflorapreservada.com.br/">
             Conheça a loja
           </a>
         )}
