@@ -12,6 +12,8 @@ import { PlaylistWelcome } from './components/PlaylistWelcome';
 import { Caderno } from './pages/Caderno';
 import { Contato } from './pages/Contato';
 import { ResetPassword } from './pages/ResetPassword';
+import { Video } from './pages/Video';
+import { videos } from './data/videos';
 import { recoverySnapshot, subscribeRecovery } from './lib/passwordRecovery';
 
 
@@ -50,6 +52,8 @@ export default function App() {
 
   if (showRecovery) {
     page = <ResetPassword />;
+  } else if (videos[pathname]) {
+    page = <Video key={pathname} video={videos[pathname]} />;
   } else if (pathname === '/historia') {
     page = <Historia />;
   } else if (pathname === '/caderno') {
@@ -68,7 +72,7 @@ export default function App() {
     <>
       {page}
 
-      {pathname !== '/admin' && !showRecovery && (
+      {pathname !== '/admin' && !videos[pathname] && !showRecovery && (
         <PlaylistWelcome />
       )}
     </>
