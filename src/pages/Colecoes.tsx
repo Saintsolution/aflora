@@ -1,6 +1,6 @@
 import { fetchPublicProducts, getCatalogNotice } from '../lib/catalog';
 import { nomeFashion } from '../lib/catalog/nomeFashion';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { ExternalLink } from 'lucide-react';
 
 import { Header } from '../components/Header';
@@ -137,7 +137,7 @@ export function Colecoes() {
   const [error, setError] = useState(false);
   const [catalogNotice, setCatalogNotice] = useState<string>();
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const previousScrollRestoration =
       window.history.scrollRestoration;
 
@@ -149,7 +149,7 @@ export function Colecoes() {
       const unclassified = window.location.hash === '#pecas-sem-colecao'
         ? document.getElementById('pecas-sem-colecao') : null;
       if (unclassified) unclassified.scrollIntoView();
-      else window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+      else window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
     }
 
     syncLocation();

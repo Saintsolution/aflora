@@ -159,7 +159,7 @@ export function AvailablePieces() {
       return `/colecoes?colecao=${encodeURIComponent(collection)}`;
     }
 
-    return '/colecoes#pecas-sem-colecao';
+    return '/colecoes';
   }
 
   function iniciarArraste(
