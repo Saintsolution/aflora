@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { supabase } from '../integrations/supabase/client';
-import { fetchMarketingSummary, type MarketingSummary } from '../lib/marketing';
+import { fetchMarketingSummary, type MarketingSummary, type MarketingPeriod } from '../lib/marketing';
 
 const messages: Record<string, string> = {
   session: 'Sua sessão expirou. Entre novamente para consultar os dados.',
@@ -13,6 +13,7 @@ export function MarketingPanel() {
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [message, setMessage] = useState('');
   const [attempt, setAttempt] = useState(0);
+  const [period, setPeriod] = useState<MarketingPeriod>('7');
 
   useEffect(() => {
     const controller = new AbortController();
@@ -22,7 +23,7 @@ export function MarketingPanel() {
         const { data, error } = await supabase.auth.getSession();
         if (controller.signal.aborted) return;
         if (error || !data.session?.access_token) throw new Error('session');
-        const result = await fetchMarketingSummary(data.session.access_token, AbortSignal.any([controller.signal, AbortSignal.timeout(40000)]));
+        const result = await fetchMarketingSummary(data.session.access_token, AbortSignal.any([controller.signal, AbortSignal.timeout(40000)]), period);
         if (!controller.signal.aborted) { setSummary(result); setState('ready'); }
       } catch (error) {
         if (!controller.signal.aborted) {
@@ -33,7 +34,7 @@ export function MarketingPanel() {
     }
     void load();
     return () => controller.abort();
-  }, [attempt]);
+  }, [attempt, period]);
 
   const metrics = summary && [
     { label: 'Visitantes', value: summary.visitors, detail: 'Pessoas únicas' },
@@ -45,7 +46,12 @@ export function MarketingPanel() {
     <section aria-labelledby="marketing-title" style={{ marginTop: 32, padding: '28px', background: '#f8f4ec', border: '1px solid rgba(38,50,31,.14)' }}>
       <p style={{ margin: '0 0 8px', color: '#8a7b58', fontSize: 11, letterSpacing: '.18em', textTransform: 'uppercase' }}>Aflora em números</p>
       <h2 id="marketing-title" style={{ fontFamily: '"Cormorant Garamond", serif', fontSize: 32, fontWeight: 400, margin: '0 0 8px' }}>Marketing</h2>
-      <p style={{ color: '#66705f', lineHeight: 1.6, margin: '0 0 20px' }}>Últimos 7 dias, incluindo hoje. Os dados de hoje ainda podem mudar.</p>
+      <p style={{ color: '#66705f', lineHeight: 1.6, margin: '0 0 16px' }}>Os dados de hoje ainda podem mudar.</p>
+      <label style={{ display: 'block', color: '#66705f', marginBottom: 20 }}>Período{' '}
+        <select value={period} onChange={event => setPeriod(event.target.value as MarketingPeriod)} style={{ padding: '8px', background: '#fffdf8', border: '1px solid #a8ae9e', color: '#26321f' }}>
+          <option value="today">Hoje</option><option value="7">Últimos 7 dias</option><option value="30">Últimos 30 dias</option><option value="90">Últimos 90 dias</option>
+        </select>
+      </label>
       {state === 'loading' && <p role="status" style={{ color: '#66705f' }}>Carregando dados de marketing…</p>}
       {state === 'error' && <div><p role="alert" style={{ color: '#9b3f34', lineHeight: 1.6 }}>{message}</p>
         <button type="button" onClick={() => setAttempt(value => value + 1)} style={{ marginTop: 12, padding: '11px 16px', border: '1px solid rgba(38,50,31,.3)', background: 'transparent', color: '#26321f', cursor: 'pointer' }}>Tentar novamente</button></div>}
@@ -57,6 +63,24 @@ export function MarketingPanel() {
             <dd style={{ margin: 0, color: '#66705f', fontSize: 12 }}>{metric.detail}</dd>
           </div>)}
         </dl>
+        {summary && <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 12, marginTop: 16 }}>
+          <div style={{ background: '#fffdf8', padding: 20, minWidth: 0 }}>
+            <h3 style={{ fontFamily: '"Cormorant Garamond", serif', fontSize: 24, fontWeight: 400, margin: '0 0 8px' }}>Sessões por dia</h3>
+            {summary.daily.length === 0 ? <p>Sem dados no período.</p> : <>
+              <svg viewBox="0 0 600 180" role="img" aria-label="Gráfico de sessões por dia" style={{ width: '100%', height: 'auto', display: 'block' }}>
+                <line x1="10" y1="165" x2="590" y2="165" stroke="#d4d9ce" />
+                <polyline fill="none" stroke="#657952" strokeWidth="3" points={summary.daily.map((d, i, all) => `${all.length === 1 ? 300 : 10 + i * 580 / (all.length - 1)},${165 - d.sessions / Math.max(1, ...all.map(x => x.sessions)) * 145}`).join(' ')} />
+                {summary.daily.map((d, i, all) => <circle key={d.date} cx={all.length === 1 ? 300 : 10 + i * 580 / (all.length - 1)} cy={165 - d.sessions / Math.max(1, ...all.map(x => x.sessions)) * 145} r="3" fill="#657952"><title>{`${d.date.slice(6, 8)}/${d.date.slice(4, 6)}/${d.date.slice(0, 4)}: ${d.sessions} sessões`}</title></circle>)}
+              </svg>
+              <p style={{ color: '#66705f', fontSize: 12, display: 'flex', justifyContent: 'space-between' }}><span>{summary.daily[0].date.slice(6, 8)}/{summary.daily[0].date.slice(4, 6)}</span><span>{summary.daily[summary.daily.length - 1].date.slice(6, 8)}/{summary.daily[summary.daily.length - 1].date.slice(4, 6)}</span></p>
+              <details><summary>Ver dados diários</summary><ul>{summary.daily.map(d => <li key={d.date}>{d.date.slice(6, 8)}/{d.date.slice(4, 6)}/{d.date.slice(0, 4)}: {d.sessions.toLocaleString('pt-BR')} sessões</li>)}</ul></details>
+            </>}
+          </div>
+          <div style={{ background: '#fffdf8', padding: 20, minWidth: 0 }}>
+            <h3 style={{ fontFamily: '"Cormorant Garamond", serif', fontSize: 24, fontWeight: 400, margin: '0 0 12px' }}>Origens das sessões</h3>
+            {summary.sources.length === 0 ? <p>Sem dados no período.</p> : <ol style={{ paddingLeft: 22, margin: 0 }}>{summary.sources.map((source, i) => <li key={i} style={{ padding: '8px 0', overflowWrap: 'anywhere', color: '#44523b' }}>{source.source} / {source.medium} <strong style={{ float: 'right', marginLeft: 8 }}>{source.sessions.toLocaleString('pt-BR')}</strong></li>)}</ol>}
+          </div>
+        </div>}
         {summary?.subjectToThresholding && <p role="status" style={{ marginTop: 16, color: '#8a5d30', lineHeight: 1.5 }}>O Google Analytics aplicou limites de privacidade; alguns dados podem não aparecer.</p>}
       </>}
     </section>

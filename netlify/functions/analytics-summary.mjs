@@ -15,10 +15,14 @@ export function createAnalyticsSummary({ env = process.env, fetchImpl = fetch } 
     if (!origins.has(headers.origin)) return reply(403, { error: 'forbidden_origin' });
     if (!/^Bearer [A-Za-z0-9_.-]+$/.test(headers.authorization ?? '')) return reply(401, { error: 'authentication_required' });
     if (!headers['content-type']?.startsWith('application/json') || event.isBase64Encoded || (event.body?.length ?? 0) > 100) return reply(400, { error: 'invalid_request' });
+    let period;
     try {
       const body = JSON.parse(event.body || '{}');
-      if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length) return reply(400, { error: 'invalid_request' });
+      if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => key !== 'period')) return reply(400, { error: 'invalid_request' });
+      period = body.period ?? '7';
+      if (!['today', '7', '30', '90'].includes(period)) return reply(400, { error: 'invalid_request' });
     } catch { return reply(400, { error: 'invalid_request' }); }
+    const start = { today: 'today', '7': '6daysAgo', '30': '29daysAgo', '90': '89daysAgo' }[period];
     const base = env.SUPABASE_URL || env.VITE_SUPABASE_URL;
     const key = env.SUPABASE_PUBLISHABLE_KEY || env.VITE_SUPABASE_PUBLISHABLE_KEY;
     if (base?.replace(/\/$/, '') !== PROJECT || !key?.startsWith('sb_publishable_')) return reply(503, { error: 'analytics_not_configured' });
@@ -27,13 +31,15 @@ export function createAnalyticsSummary({ env = process.env, fetchImpl = fetch } 
       const authHeaders = { apikey: key, Authorization: headers.authorization, 'Content-Type': 'application/json' };
       const authOptions = { headers: authHeaders, signal: AbortSignal.timeout(8000), redirect: 'error' };
       const userResponse = await fetchImpl(`${PROJECT}/auth/v1/user`, authOptions);
+      console.info('[analytics-summary] auth_user', userResponse.status);
       if (userResponse.status === 401 || userResponse.status === 403) return reply(401, { error: 'authentication_required' });
       if (!userResponse.ok) return reply(503, { error: 'authorization_unavailable' });
       if (!(await userResponse.json())?.id) return reply(401, { error: 'authentication_required' });
       const roleResponse = await fetchImpl(`${PROJECT}/rest/v1/rpc/is_admin`, { ...authOptions, method: 'POST', body: '{}' });
+      console.info('[analytics-summary] auth_admin', roleResponse.status);
       if (!roleResponse.ok) return reply(503, { error: 'authorization_unavailable' });
       if (await roleResponse.json() !== true) return reply(403, { error: 'admin_required' });
-    } catch { return reply(503, { error: 'authorization_unavailable' }); }
+    } catch { console.info('[analytics-summary] authorization error'); return reply(503, { error: 'authorization_unavailable' }); }
 
     const clientId = env.AFLORA_GA_CLIENT_ID;
     const clientSecret = env.AFLORA_GA_CLIENT_SECRET;
@@ -45,28 +51,48 @@ export function createAnalyticsSummary({ env = process.env, fetchImpl = fetch } 
         body: new URLSearchParams({ grant_type: 'refresh_token', client_id: clientId, client_secret: clientSecret, refresh_token: refreshToken }).toString(),
         signal: AbortSignal.timeout(10000), redirect: 'error',
       });
+      console.info('[analytics-summary] oauth', tokenResponse.status);
       if (!tokenResponse.ok) return reply(502, { error: 'analytics_upstream_failed' });
       const token = (await tokenResponse.json())?.access_token;
       if (typeof token !== 'string' || !token || /\s/.test(token)) return reply(502, { error: 'analytics_upstream_failed' });
-      const reportResponse = await fetchImpl(REPORT_URL, {
-        method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ dateRanges: [{ startDate: '6daysAgo', endDate: 'today' }], metrics: METRICS.map(name => ({ name })) }),
-        signal: AbortSignal.timeout(15000), redirect: 'error',
-      });
-      if (!reportResponse.ok) return reply(502, { error: 'analytics_upstream_failed' });
-      const report = await reportResponse.json();
-      if (!Array.isArray(report.metricHeaders) || report.metricHeaders.length !== METRICS.length
-        || !report.metricHeaders.every((header, index) => header.name === METRICS[index])
-        || ![undefined, 0, 1].includes(report.rowCount)
-        || (report.rows !== undefined && (!Array.isArray(report.rows) || report.rows.length > 1))) throw new Error('invalid_report');
-      const rows = report.rows ?? [];
-      if ((report.rowCount ?? 0) !== rows.length) throw new Error('invalid_report');
-      const values = rows.length ? rows[0].metricValues?.map(item => item.value) : ['0', '0', '0'];
-      if (!Array.isArray(values) || values.length !== 3 || values.some(v => typeof v !== 'string' || !/^\d+$/.test(v) || !Number.isSafeInteger(Number(v)))) throw new Error('invalid_report');
-      return reply(200, { ok: true, period: { start: '6daysAgo', end: 'today', timeZone: report.metadata?.timeZone ?? null },
-        visitors: Number(values[0]), sessions: Number(values[1]), views: Number(values[2]),
-        subjectToThresholding: report.metadata?.subjectToThresholding === true });
-    } catch { return reply(502, { error: 'analytics_upstream_failed' }); }
+      const runReport = async (stage, dimensions, metrics, limit) => {
+        const response = await fetchImpl(REPORT_URL, {
+          method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ dateRanges: [{ startDate: start, endDate: 'today' }], metrics: metrics.map(name => ({ name })),
+            ...(dimensions.length ? { dimensions: dimensions.map(name => ({ name })) } : {}),
+            ...(limit ? { limit: String(limit), orderBys: [{ metric: { metricName: 'sessions' }, desc: true }] } : {}) }),
+          signal: AbortSignal.timeout(15000), redirect: 'error',
+        });
+        console.info('[analytics-summary]', stage, response.status);
+        if (!response.ok) throw new Error('upstream');
+        const data = await response.json();
+        if (!Array.isArray(data.metricHeaders) || data.metricHeaders.length !== metrics.length || !data.metricHeaders.every((h, i) => h.name === metrics[i])
+          || (dimensions.length && (!Array.isArray(data.dimensionHeaders) || data.dimensionHeaders.length !== dimensions.length || !data.dimensionHeaders.every((h, i) => h.name === dimensions[i])))
+          || (data.rows !== undefined && !Array.isArray(data.rows))) throw new Error('invalid_report');
+        const rows = data.rows ?? [];
+        if (!Number.isSafeInteger(data.rowCount ?? 0) || (data.rowCount ?? 0) < rows.length || (!limit && (data.rowCount ?? 0) !== rows.length) || (limit && rows.length > limit)) throw new Error('invalid_report');
+        const parsed = rows.map(row => {
+          const values = row.metricValues?.map(item => item.value);
+          const dims = row.dimensionValues?.map(item => item.value) ?? [];
+          if (!Array.isArray(values) || values.length !== metrics.length || values.some(v => typeof v !== 'string' || !/^\d+$/.test(v) || !Number.isSafeInteger(Number(v)))
+            || dims.length !== dimensions.length || dims.some(v => typeof v !== 'string' || v.length > 500)) throw new Error('invalid_report');
+          return { dims, values: values.map(Number) };
+        });
+        return { data, rows: parsed };
+      };
+      const [total, daily, sources] = await Promise.all([
+        runReport('totals', [], METRICS),
+        runReport('daily', ['date'], METRICS),
+        runReport('sources', ['sessionSource', 'sessionMedium'], ['sessions'], 10),
+      ]);
+      if (total.rows.length > 1 || daily.rows.length > 90 || daily.rows.some(row => !/^\d{8}$/.test(row.dims[0]))) throw new Error('invalid_report');
+      const values = total.rows[0]?.values ?? [0, 0, 0];
+      return reply(200, { ok: true, period: { start, end: 'today', timeZone: total.data.metadata?.timeZone ?? null },
+        visitors: values[0], sessions: values[1], views: values[2],
+        daily: daily.rows.map(({ dims, values: v }) => ({ date: dims[0], visitors: v[0], sessions: v[1], views: v[2] })).sort((a, b) => a.date.localeCompare(b.date)),
+        sources: sources.rows.map(({ dims, values: v }) => ({ source: dims[0], medium: dims[1], sessions: v[0] })),
+        subjectToThresholding: [total, daily, sources].some(report => report.data.metadata?.subjectToThresholding === true) });
+    } catch { console.info('[analytics-summary] report error'); return reply(502, { error: 'analytics_upstream_failed' }); }
   };
 }
 
