@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
+import { fetchPublicProducts } from '../lib/catalog';
 import { supabase } from '../integrations/supabase/client';
 import { fetchMarketingSummary, type MarketingSummary, type MarketingPeriod } from '../lib/marketing';
 
+const dayNumber = (date: string) => Date.UTC(Number(date.slice(0, 4)), Number(date.slice(4, 6)) - 1, Number(date.slice(6, 8))) / 86400000;
 const messages: Record<string, string> = {
   session: 'Sua sessão expirou. Entre novamente para consultar os dados.',
   access: 'Somente a administração pode consultar os dados de marketing.',
@@ -13,7 +15,15 @@ export function MarketingPanel() {
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [message, setMessage] = useState('');
   const [attempt, setAttempt] = useState(0);
+  const [images, setImages] = useState<Record<string, string>>({});
+  const [ranking, setRanking] = useState<'impressions' | 'clicks' | 'ctr'>('impressions');
   const [period, setPeriod] = useState<MarketingPeriod>('7');
+
+  useEffect(() => {
+    let active = true;
+    fetchPublicProducts().then(products => { if (active) setImages(Object.fromEntries(products.filter(p => p.catalog_id && p.image_url).map(p => [p.catalog_id!.toLowerCase(), p.image_url!]))); }).catch(() => {});
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -69,16 +79,37 @@ export function MarketingPanel() {
             {summary.daily.length === 0 ? <p>Sem dados no período.</p> : <>
               <svg viewBox="0 0 600 180" role="img" aria-label="Gráfico de sessões por dia" style={{ width: '100%', height: 'auto', display: 'block' }}>
                 <line x1="10" y1="165" x2="590" y2="165" stroke="#d4d9ce" />
-                <polyline fill="none" stroke="#657952" strokeWidth="3" points={summary.daily.map((d, i, all) => `${all.length === 1 ? 300 : 10 + i * 580 / (all.length - 1)},${165 - d.sessions / Math.max(1, ...all.map(x => x.sessions)) * 145}`).join(' ')} />
-                {summary.daily.map((d, i, all) => <circle key={d.date} cx={all.length === 1 ? 300 : 10 + i * 580 / (all.length - 1)} cy={165 - d.sessions / Math.max(1, ...all.map(x => x.sessions)) * 145} r="3" fill="#657952"><title>{`${d.date.slice(6, 8)}/${d.date.slice(4, 6)}/${d.date.slice(0, 4)}: ${d.sessions} sessões`}</title></circle>)}
+                {summary.daily.slice(1).map((d, i, all) => {
+                  const previous = summary.daily[i];
+                  if (dayNumber(d.date) - dayNumber(previous.date) !== 1) return null;
+                  const first = dayNumber(summary.daily[0].date), span = Math.max(1, dayNumber(summary.daily[summary.daily.length - 1].date) - first);
+                  const max = Math.max(1, ...summary.daily.map(x => x.sessions));
+                  return <line key={d.date} x1={10 + (dayNumber(previous.date) - first) * 580 / span} x2={10 + (dayNumber(d.date) - first) * 580 / span} y1={165 - previous.sessions / max * 145} y2={165 - d.sessions / max * 145} stroke="#657952" strokeWidth="3" />;
+                })}
+                {summary.daily.map((d, i, all) => <circle key={d.date} cx={all.length === 1 ? 300 : 10 + (dayNumber(d.date) - dayNumber(all[0].date)) * 580 / Math.max(1, dayNumber(all[all.length - 1].date) - dayNumber(all[0].date))} cy={165 - d.sessions / Math.max(1, ...all.map(x => x.sessions)) * 145} r="3" fill="#657952"><title>{`${d.date.slice(6, 8)}/${d.date.slice(4, 6)}/${d.date.slice(0, 4)}: ${d.sessions} sessões`}</title></circle>)}
               </svg>
               <p style={{ color: '#66705f', fontSize: 12, display: 'flex', justifyContent: 'space-between' }}><span>{summary.daily[0].date.slice(6, 8)}/{summary.daily[0].date.slice(4, 6)}</span><span>{summary.daily[summary.daily.length - 1].date.slice(6, 8)}/{summary.daily[summary.daily.length - 1].date.slice(4, 6)}</span></p>
-              <details><summary>Ver dados diários</summary><ul>{summary.daily.map(d => <li key={d.date}>{d.date.slice(6, 8)}/{d.date.slice(4, 6)}/{d.date.slice(0, 4)}: {d.sessions.toLocaleString('pt-BR')} sessões</li>)}</ul></details>
+              <p style={{ color: '#66705f', fontSize: 12 }}>Dias sem registros aparecem como intervalos.</p><details><summary>Ver dados diários</summary><ul>{summary.daily.map(d => <li key={d.date}>{d.date.slice(6, 8)}/{d.date.slice(4, 6)}/{d.date.slice(0, 4)}: {d.sessions.toLocaleString('pt-BR')} sessões</li>)}</ul></details>
             </>}
           </div>
           <div style={{ background: '#fffdf8', padding: 20, minWidth: 0 }}>
             <h3 style={{ fontFamily: '"Cormorant Garamond", serif', fontSize: 24, fontWeight: 400, margin: '0 0 12px' }}>Origens das sessões</h3>
-            {summary.sources.length === 0 ? <p>Sem dados no período.</p> : <ol style={{ paddingLeft: 22, margin: 0 }}>{summary.sources.map((source, i) => <li key={i} style={{ padding: '8px 0', overflowWrap: 'anywhere', color: '#44523b' }}>{source.source} / {source.medium} <strong style={{ float: 'right', marginLeft: 8 }}>{source.sessions.toLocaleString('pt-BR')}</strong></li>)}</ol>}
+            {summary.sources.length === 0 ? <p>Sem dados no período.</p> : <ol style={{ paddingLeft: 22, margin: 0 }}>{summary.sources.map((source, i) => <li key={i} style={{ padding: '8px 0', overflowWrap: 'anywhere', color: '#44523b' }}>{source.source === '(direct)' && source.medium === '(none)' ? 'Acesso direto' : `${source.source} / ${source.medium}`} <strong style={{ float: 'right', marginLeft: 8 }}>{source.sessions.toLocaleString('pt-BR')}</strong></li>)}</ol>}
+          </div>
+        </div>}
+        {summary && <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 12, marginTop: 16 }}>
+          <div style={{ background: '#fffdf8', padding: 20, minWidth: 0 }}>
+            <h3>Peças</h3>
+            <label>Ordenar por <select value={ranking} onChange={e => setRanking(e.target.value as typeof ranking)}><option value="impressions">Impressões</option><option value="clicks">Cliques</option><option value="ctr">CTR</option></select></label>
+            {summary.products === null ? <p>Dados de peças indisponíveis no GA4.</p> : summary.products.length === 0 ? <p>Sem dados no período.</p> : <ol style={{ paddingLeft: 22 }}>{[...summary.products].sort((a, b) => (b[ranking] ?? -1) - (a[ranking] ?? -1)).map(p => <li key={p.id} style={{ padding: '8px 0' }}>
+              {images[p.id] && <img src={images[p.id]} alt="" style={{ width: 48, height: 48, objectFit: 'cover', float: 'left', marginRight: 10 }} />}
+              <strong>{p.name}</strong><br /><small>{p.impressions.toLocaleString('pt-BR')} impressões · {p.clicks.toLocaleString('pt-BR')} cliques · CTR {p.ctr === null ? '—' : `${(p.ctr * 100).toLocaleString('pt-BR', { maximumFractionDigits: 1 })}%`}</small><div style={{ clear: 'both' }} />
+            </li>)}</ol>}
+            <small>CTR = cliques na peça / impressões. Eventos podem ocorrer em momentos diferentes.</small>
+          </div>
+          <div style={{ background: '#fffdf8', padding: 20 }}><h3>Coleções visitadas</h3>
+            {summary.collections === null ? <p>Dados de coleções indisponíveis no GA4.</p> : summary.collections.length === 0 ? <p>Sem dados no período.</p> : <ol>{summary.collections.map(c => <li key={c.id}>{c.name}: {c.views.toLocaleString('pt-BR')}</li>)}</ol>}
+            <h3>Cliques para a Nuvemshop</h3><p>{summary.storeClicks === null ? 'Dados indisponíveis no GA4.' : summary.storeClicks.toLocaleString('pt-BR')}</p>
           </div>
         </div>}
         {summary?.subjectToThresholding && <p role="status" style={{ marginTop: 16, color: '#8a5d30', lineHeight: 1.5 }}>O Google Analytics aplicou limites de privacidade; alguns dados podem não aparecer.</p>}

@@ -55,12 +55,13 @@ export function createAnalyticsSummary({ env = process.env, fetchImpl = fetch } 
       if (!tokenResponse.ok) return reply(502, { error: 'analytics_upstream_failed' });
       const token = (await tokenResponse.json())?.access_token;
       if (typeof token !== 'string' || !token || /\s/.test(token)) return reply(502, { error: 'analytics_upstream_failed' });
-      const runReport = async (stage, dimensions, metrics, limit) => {
+      const runReport = async (stage, dimensions, metrics, limit, eventNames) => {
         const response = await fetchImpl(REPORT_URL, {
           method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
           body: JSON.stringify({ dateRanges: [{ startDate: start, endDate: 'today' }], metrics: metrics.map(name => ({ name })),
             ...(dimensions.length ? { dimensions: dimensions.map(name => ({ name })) } : {}),
-            ...(limit ? { limit: String(limit), orderBys: [{ metric: { metricName: 'sessions' }, desc: true }] } : {}) }),
+            ...(limit ? { limit: String(limit), orderBys: [{ metric: { metricName: metrics[0] }, desc: true }] } : {}),
+            ...(eventNames ? { dimensionFilter: { filter: { fieldName: 'eventName', inListFilter: { values: eventNames } } } } : {}) }),
           signal: AbortSignal.timeout(15000), redirect: 'error',
         });
         console.info('[analytics-summary]', stage, response.status);
@@ -87,11 +88,44 @@ export function createAnalyticsSummary({ env = process.env, fetchImpl = fetch } 
       ]);
       if (total.rows.length > 1 || daily.rows.length > 90 || daily.rows.some(row => !/^\d{8}$/.test(row.dims[0]))) throw new Error('invalid_report');
       const values = total.rows[0]?.values ?? [0, 0, 0];
+      // Custom dimensions must be registered in GA4. A missing dimension must not
+      // make the existing overview unavailable or be represented as zero.
+      const optional = async (stage, dims, events) => {
+        try {
+          const report = await runReport(stage, dims, ['eventCount'], 10000, events);
+          if (report.data.rowCount > report.rows.length) throw new Error('incomplete_report');
+          return report;
+        } catch { console.info('[analytics-summary]', stage, 'unavailable'); return null; }
+      };
+      const [productReport, collectionReport, storeReport] = await Promise.all([
+        optional('products', ['eventName', 'customEvent:item_id', 'customEvent:item_name'], ['item_impression', 'item_click']),
+        optional('collections', ['eventName', 'customEvent:collection_id', 'customEvent:collection_name'], ['collection_view']),
+        optional('store_clicks', ['eventName'], ['store_click']),
+      ]);
+      const productsById = new Map();
+      for (const row of productReport?.rows ?? []) {
+        const [event, id, name] = row.dims;
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) || !['item_impression', 'item_click'].includes(event)) continue;
+        const key = id.toLowerCase(), product = productsById.get(key) ?? { id: key, name, impressions: 0, clicks: 0 };
+        product[event === 'item_impression' ? 'impressions' : 'clicks'] += row.values[0];
+        productsById.set(key, product);
+      }
+      const products = productReport ? [...productsById.values()].map(p => ({ ...p, ctr: p.impressions ? p.clicks / p.impressions : null })).sort ( (a,b) => b.impressions - a.impressions || b.clicks - a.clicks ) : null;
+      const collectionsById = new Map();
+      for (const row of collectionReport?.rows ?? []) {
+        const [event, id, name] = row.dims;
+        if (event !== 'collection_view' || !id || id === '(not set)') continue;
+        const current = collectionsById.get(id) ?? { id, name, views: 0 };
+        current.views += row.values[0]; collectionsById.set(id, current);
+      }
+      const collections = collectionReport ? [...collectionsById.values()].sort((a,b) => b.views - a.views) : null;
+      const storeClicks = storeReport ? storeReport.rows.filter(row => row.dims[0] === 'store_click').reduce((sum, row) => sum + row.values[0], 0) : null;
       return reply(200, { ok: true, period: { start, end: 'today', timeZone: total.data.metadata?.timeZone ?? null },
         visitors: values[0], sessions: values[1], views: values[2],
         daily: daily.rows.map(({ dims, values: v }) => ({ date: dims[0], visitors: v[0], sessions: v[1], views: v[2] })).sort((a, b) => a.date.localeCompare(b.date)),
         sources: sources.rows.map(({ dims, values: v }) => ({ source: dims[0], medium: dims[1], sessions: v[0] })),
-        subjectToThresholding: [total, daily, sources].some(report => report.data.metadata?.subjectToThresholding === true) });
+        products, collections, storeClicks,
+        subjectToThresholding: [total, daily, sources, productReport, collectionReport, storeReport].some(report => report?.data.metadata?.subjectToThresholding === true) });
     } catch { console.info('[analytics-summary] report error'); return reply(502, { error: 'analytics_upstream_failed' }); }
   };
 }
