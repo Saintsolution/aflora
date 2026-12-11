@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import './MarketingPanel.css';
 import { fetchPublicProducts } from '../lib/catalog';
 import { supabase } from '../integrations/supabase/client';
-import { fetchMarketingSummary, type MarketingSummary, type MarketingPeriod } from '../lib/marketing';
+import { fetchMarketingSummary, fetchRealtimeSummary, type RealtimeSummary, type MarketingSummary, type MarketingPeriod } from '../lib/marketing';
 
 const dayNumber = (date: string) => Date.UTC(Number(date.slice(0, 4)), Number(date.slice(4, 6)) - 1, Number(date.slice(6, 8))) / 86400000;
 function acquisitionLabel(source: string, medium: string) {
@@ -22,6 +22,10 @@ const messages: Record<string, string> = {
 };
 
 export function MarketingPanel() {
+  const [realtime, setRealtime] = useState<RealtimeSummary | null>(null);
+  const [realtimeState, setRealtimeState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [realtimeMessage, setRealtimeMessage] = useState('');
+  const [realtimeAttempt, setRealtimeAttempt] = useState(0);
   const [tab, setTab] = useState<Tab>('overview');
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const [summary, setSummary] = useState<MarketingSummary | null>(null);
@@ -37,6 +41,23 @@ export function MarketingPanel() {
     fetchPublicProducts().then(products => { if (active) setImages(Object.fromEntries(products.filter(p => p.catalog_id && p.image_url).map(p => [p.catalog_id!.toLowerCase(), p.image_url!]))); }).catch(() => {});
     return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    async function loadRealtime() {
+      setRealtimeState('loading'); setRealtime(null);
+      try {
+        const { data, error } = await supabase.auth.getSession();
+        if (error || !data.session?.access_token) throw new Error('session');
+        const value = await fetchRealtimeSummary(data.session.access_token, AbortSignal.any([controller.signal, AbortSignal.timeout(40000)]));
+        if (!controller.signal.aborted) { setRealtime(value); setRealtimeState('ready'); }
+      } catch (error) {
+        if (!controller.signal.aborted) { setRealtimeMessage(messages[error instanceof Error ? error.message : ''] || messages.unavailable); setRealtimeState('error'); }
+      }
+    }
+    void loadRealtime();
+    return () => controller.abort();
+  }, [realtimeAttempt]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -88,6 +109,16 @@ export function MarketingPanel() {
         {tabs.map((item, index) => <button key={item.id} ref={element => { tabRefs.current[index] = element; }} type="button" role="tab" id={`marketing-tab-${item.id}`} aria-selected={tab === item.id} aria-controls="marketing-tab-content" tabIndex={tab === item.id ? 0 : -1} onClick={() => setTab(item.id)}>{item.label}</button>)}
       </div>
       <div id="marketing-tab-content" role="tabpanel" aria-labelledby={`marketing-tab-${tab}`} tabIndex={0}>
+      {tab === 'overview' && <section className="marketing-card" aria-labelledby="marketing-realtime" style={{ background: '#fffdf8', padding: 20, marginBottom: 20 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}><h3 id="marketing-realtime" style={{ fontFamily: '"Cormorant Garamond", serif', fontSize: 24, fontWeight: 400, margin: 0 }}>Últimos 30 minutos</h3>
+          <button type="button" disabled={realtimeState === 'loading'} onClick={() => setRealtimeAttempt(value => value + 1)}>Atualizar agora</button></div>
+        <p style={{ color: '#66705f', fontSize: 12 }}>Tempo real, independente do período selecionado. Os dados podem levar alguns instantes para aparecer.</p>
+        {realtimeState === 'loading' && <p role="status">Buscando dados recentes…</p>}
+        {realtimeState === 'error' && <p role="alert">{realtimeMessage}</p>}
+        {realtimeState === 'ready' && realtime && <dl style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 135px), 1fr))', gap: 12, margin: 0 }}>
+          {([['Pessoas ativas', realtime.activeUsers], ['Visualizações', realtime.views], ['Exibições de joias', realtime.impressions], ['Visitas às coleções', realtime.collections], ['Cliques na loja', realtime.storeClicks]] as const).map(([label, value]) => <div key={label}><dt style={{ color: '#66705f', fontSize: 12 }}>{label}</dt><dd style={{ margin: '4px 0', fontFamily: '"Cormorant Garamond", serif', fontSize: 30 }}>{value.toLocaleString('pt-BR')}</dd></div>)}
+        </dl>}
+      </section>}
       {state === 'loading' && <p role="status" style={{ color: '#66705f' }}>Buscando os dados do período. As informações de hoje ainda podem estar sendo processadas…</p>}
       {state === 'error' && <div><p role="alert" style={{ color: '#9b3f34', lineHeight: 1.6 }}>{message}</p>
         <button type="button" onClick={() => setAttempt(value => value + 1)} style={{ marginTop: 12, padding: '11px 16px', border: '1px solid rgba(38,50,31,.3)', background: 'transparent', color: '#26321f', cursor: 'pointer' }}>Tentar novamente</button></div>}
@@ -142,7 +173,8 @@ export function MarketingPanel() {
         </div>}
         {tab === 'videos' && summary && <div className="marketing-card" style={{ marginTop: 16, padding: 20, background: '#fffdf8' }}>
           <h3 style={{ fontFamily: '"Cormorant Garamond", serif', fontSize: 24, fontWeight: 400, margin: '0 0 12px' }}>Desempenho dos vídeos</h3>
-          {summary.videos === null ? <p>Não foi possível obter os dados dos vídeos agora.</p> : summary.videos.length === 0 ? <p>Nenhum registro de vídeo neste período.</p> : <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: 12 }}>
+          {summary.videoPartial && <p role="status">Dados parciais: alguns registros de vídeo não puderam ser identificados.</p>}
+          {summary.videos === null ? <p>Não foi possível obter os dados dos vídeos agora.</p> : summary.videos.length === 0 ? <p>{summary.videoPartial ? 'Nenhum registro de vídeo pôde ser apresentado.' : 'Nenhum registro de vídeo neste período.'}</p> : <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: 12 }}>
             {summary.videos.map(video => <article key={video.id} style={{ border: '1px solid rgba(38,50,31,.1)', padding: 16 }}>
               <h4 style={{ margin: '0 0 12px', fontFamily: '"Cormorant Garamond", serif', fontSize: 22, fontWeight: 400 }}>{video.title}</h4>
               <dl style={{ margin: 0, color: '#44523b', lineHeight: 1.7 }}>

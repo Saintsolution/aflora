@@ -2,6 +2,7 @@
 const PROJECT = 'https://pgzxphalazwsgizfsvkz.supabase.co';
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const REPORT_URL = 'https://analyticsdata.googleapis.com/v1beta/properties/567750520:runReport';
+const REALTIME_URL = 'https://analyticsdata.googleapis.com/v1beta/properties/567750520:runRealtimeReport';
 const METRICS = ['totalUsers', 'sessions', 'screenPageViews'];
 const reply = (statusCode, body) => ({ statusCode, headers: {
   'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store',
@@ -15,10 +16,12 @@ export function createAnalyticsSummary({ env = process.env, fetchImpl = fetch } 
     if (!origins.has(headers.origin)) return reply(403, { error: 'forbidden_origin' });
     if (!/^Bearer [A-Za-z0-9_.-]+$/.test(headers.authorization ?? '')) return reply(401, { error: 'authentication_required' });
     if (!headers['content-type']?.startsWith('application/json') || event.isBase64Encoded || (event.body?.length ?? 0) > 100) return reply(400, { error: 'invalid_request' });
-    let period;
+    let period, mode;
     try {
       const body = JSON.parse(event.body || '{}');
-      if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => key !== 'period')) return reply(400, { error: 'invalid_request' });
+      if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => !['period', 'mode'].includes(key))) return reply(400, { error: 'invalid_request' });
+      mode = body.mode ?? 'historical';
+      if (!['historical', 'realtime'].includes(mode) || (mode === 'realtime' && body.period !== undefined)) return reply(400, { error: 'invalid_request' });
       period = body.period ?? '7';
       if (!['today', '7', '30', '90'].includes(period)) return reply(400, { error: 'invalid_request' });
     } catch { return reply(400, { error: 'invalid_request' }); }
@@ -55,6 +58,37 @@ export function createAnalyticsSummary({ env = process.env, fetchImpl = fetch } 
       if (!tokenResponse.ok) return reply(502, { error: 'analytics_upstream_failed' });
       const token = (await tokenResponse.json())?.access_token;
       if (typeof token !== 'string' || !token || /\s/.test(token)) return reply(502, { error: 'analytics_upstream_failed' });
+      if (mode === 'realtime') {
+        try {
+          const realtime = async (dimensions, metrics) => {
+            const response = await fetchImpl(REALTIME_URL, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ minuteRanges: [{ startMinutesAgo: 29, endMinutesAgo: 0 }], dimensions: dimensions.map(name => ({ name })), metrics: metrics.map(name => ({ name })), limit: '1000' }),
+              signal: AbortSignal.timeout(15000), redirect: 'error' });
+            console.info('[analytics-summary] realtime', response.status);
+            if (!response.ok) throw new Error('upstream');
+            const data = await response.json();
+            if (!Array.isArray(data.metricHeaders) || data.metricHeaders.length !== metrics.length || !data.metricHeaders.every((h, i) => h.name === metrics[i])
+              || (dimensions.length && (!Array.isArray(data.dimensionHeaders) || data.dimensionHeaders.length !== dimensions.length || !data.dimensionHeaders.every((h, i) => h.name === dimensions[i])))
+              || (data.rows !== undefined && !Array.isArray(data.rows))) throw new Error('invalid');
+            const rows = data.rows ?? [];
+            if (!Number.isSafeInteger(data.rowCount ?? 0) || (data.rowCount ?? 0) !== rows.length || rows.length > 1000) throw new Error('incomplete');
+            return rows.map(row => {
+              const dims = row.dimensionValues?.map(d => d.value) ?? [], values = row.metricValues?.map(v => v.value);
+              if (dims.length !== dimensions.length || dims.some(v => typeof v !== 'string' || v.length > 500) || !Array.isArray(values) || values.length !== metrics.length || values.some(v => typeof v !== 'string' || !/^\d+$/.test(v) || !Number.isSafeInteger(Number(v)))) throw new Error('invalid');
+              return { dims, values: values.map(Number) };
+            });
+          };
+          const [totals, events] = await Promise.all([realtime([], ['activeUsers', 'screenPageViews']), realtime(['eventName'], ['eventCount'])]);
+          if (totals.length > 1) throw new Error('invalid');
+          const counts = { item_impression: 0, collection_view: 0, store_click: 0 };
+          for (const row of events) if (Object.hasOwn(counts, row.dims[0])) {
+            counts[row.dims[0]] += row.values[0];
+            if (!Number.isSafeInteger(counts[row.dims[0]])) throw new Error('invalid');
+          }
+          return reply(200, { ok: true, activeUsers: totals[0]?.values[0] ?? 0, views: totals[0]?.values[1] ?? 0,
+            impressions: counts.item_impression, collections: counts.collection_view, storeClicks: counts.store_click });
+        } catch { console.info('[analytics-summary] realtime unavailable'); return reply(502, { error: 'analytics_upstream_failed' }); }
+      }
       const runReport = async (stage, dimensions, metrics, limit, eventNames) => {
         const response = await fetchImpl(REPORT_URL, {
           method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
@@ -72,14 +106,19 @@ export function createAnalyticsSummary({ env = process.env, fetchImpl = fetch } 
           || (data.rows !== undefined && !Array.isArray(data.rows))) throw new Error('invalid_report');
         const rows = data.rows ?? [];
         if (!Number.isSafeInteger(data.rowCount ?? 0) || (data.rowCount ?? 0) < rows.length || (!limit && (data.rowCount ?? 0) !== rows.length) || (limit && rows.length > limit)) throw new Error('invalid_report');
-        const parsed = rows.map(row => {
-          const values = row.metricValues?.map(item => item.value);
-          const dims = row.dimensionValues?.map(item => item.value) ?? [];
+        let malformed = 0;
+        const parsed = [];
+        for (const row of rows) {
+          const values = Array.isArray(row?.metricValues) ? row.metricValues.map(item => item?.value) : null;
+          const dims = Array.isArray(row?.dimensionValues) ? row.dimensionValues.map(item => item?.value) : [];
           if (!Array.isArray(values) || values.length !== metrics.length || values.some(v => typeof v !== 'string' || !/^\d+$/.test(v) || !Number.isSafeInteger(Number(v)))
-            || dims.length !== dimensions.length || dims.some(v => typeof v !== 'string' || v.length > 500)) throw new Error('invalid_report');
-          return { dims, values: values.map(Number) };
-        });
-        return { data, rows: parsed };
+            || dims.length !== dimensions.length || dims.some(v => typeof v !== 'string' || v.length > 500)) {
+            if (stage !== 'videos') throw new Error('invalid_report');
+            malformed++; continue;
+          }
+          parsed.push({ dims, values: values.map(Number) });
+        }
+        return { data, rows: parsed, malformed };
       };
       const [total, daily, sources] = await Promise.all([
         runReport('totals', [], METRICS),
@@ -93,7 +132,7 @@ export function createAnalyticsSummary({ env = process.env, fetchImpl = fetch } 
       const optional = async (stage, dims, events) => {
         try {
           const report = await runReport(stage, dims, ['eventCount'], 10000, events);
-          if (report.data.rowCount > report.rows.length) throw new Error('incomplete_report');
+          if (report.data.rowCount > report.rows.length + report.malformed) throw new Error('incomplete_report');
           return report;
         } catch { console.info('[analytics-summary]', stage, 'unavailable'); return null; }
       };
@@ -114,13 +153,16 @@ export function createAnalyticsSummary({ env = process.env, fetchImpl = fetch } 
         optionalAcquisition('acquisition_clicks', ['eventCount'], ['store_click']),
       ]);
       const productsById = new Map();
+      let productsAccepted = 0;
       for (const row of productReport?.rows ?? []) {
         const [event, id, name] = row.dims;
         if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) || !['item_impression', 'item_click'].includes(event)) continue;
+        productsAccepted++;
         const key = id.toLowerCase(), product = productsById.get(key) ?? { id: key, name, impressions: 0, clicks: 0 };
         product[event === 'item_impression' ? 'impressions' : 'clicks'] += row.values[0];
         productsById.set(key, product);
       }
+      if (productReport) console.info('[analytics-summary] products rows', { received: productReport.data.rows?.length ?? 0, accepted: productsAccepted, discarded: (productReport.data.rows?.length ?? 0) - productsAccepted });
       const products = productReport ? [...productsById.values()].map(p => ({ ...p, ctr: p.impressions ? p.clicks / p.impressions : null })).sort ( (a,b) => b.impressions - a.impressions || b.clicks - a.clicks ) : null;
       const collectionsById = new Map();
       for (const row of collectionReport?.rows ?? []) {
@@ -133,18 +175,22 @@ export function createAnalyticsSummary({ env = process.env, fetchImpl = fetch } 
       const storeClicks = storeReport ? storeReport.rows.filter(row => row.dims[0] === 'store_click').reduce((sum, row) => sum + row.values[0], 0) : null;
       const videoEvents = { video_start: 'plays', video_complete: 'completions', cta_impression: 'ctaImpressions', cta_click: 'ctaClicks' };
       const videosById = new Map();
-      let videosValid = Boolean(videoReport);
+      let videosDiscarded = videoReport?.malformed ?? 0;
+      let videosAccepted = 0;
       for (const row of videoReport?.rows ?? []) {
         const [event, id, title, percent] = row.dims;
-        if (!id || id === '(not set)' || !title || title === '(not set)' || (event === 'video_progress' && !['25', '50', '75'].includes(percent))) { videosValid = false; break; }
-        if (!(event in videoEvents) && event !== 'video_progress') { videosValid = false; break; }
+        if (!id || id === '(not set)' || !title || title === '(not set)' || (event === 'video_progress' && !['25', '50', '75'].includes(percent))) { videosDiscarded++; continue; }
+        if (!(event in videoEvents) && event !== 'video_progress') { videosDiscarded++; continue; }
         const video = videosById.get(id) ?? { id, title, plays: 0, progress25: 0, progress50: 0, progress75: 0, completions: 0, ctaImpressions: 0, ctaClicks: 0 };
         const field = event === 'video_progress' ? `progress${percent}` : videoEvents[event];
-        video[field] += row.values[0];
-        if (!Number.isSafeInteger(video[field])) { videosValid = false; break; }
+        const next = video[field] + row.values[0];
+        if (!Number.isSafeInteger(next)) { videosDiscarded++; continue; }
+        video[field] = next; videosAccepted++;
         videosById.set(id, video);
       }
-      const videos = videosValid ? [...videosById.values()].map(video => ({ ...video,
+      if (videoReport) console.info('[analytics-summary] videos rows', { received: videoReport.data.rows?.length ?? 0, accepted: videosAccepted, discarded: videosDiscarded });
+      const videoPartial = Boolean(videoReport && videosDiscarded);
+      const videos = videoReport ? [...videosById.values()].map(video => ({ ...video,
         completionRate: video.plays ? video.completions / video.plays : null,
         clickRate: video.ctaImpressions ? video.ctaClicks / video.ctaImpressions : null,
       })).sort((a, b) => b.plays - a.plays) : null;
@@ -163,7 +209,7 @@ export function createAnalyticsSummary({ env = process.env, fetchImpl = fetch } 
         visitors: values[0], sessions: values[1], views: values[2],
         daily: daily.rows.map(({ dims, values: v }) => ({ date: dims[0], visitors: v[0], sessions: v[1], views: v[2] })).sort((a, b) => a.date.localeCompare(b.date)),
         sources: sources.rows.map(({ dims, values: v }) => ({ source: dims[0], medium: dims[1], sessions: v[0] })),
-        products, collections, storeClicks, videos, acquisition,
+        products, collections, storeClicks, videos, videoPartial, acquisition,
         subjectToThresholding: [total, daily, sources, productReport, collectionReport, storeReport, videoReport, acquisitionReport, acquisitionClicks].some(report => report?.data.metadata?.subjectToThresholding === true) });
     } catch { console.info('[analytics-summary] report error'); return reply(502, { error: 'analytics_upstream_failed' }); }
   };

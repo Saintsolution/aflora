@@ -4,13 +4,18 @@ import { createAnalyticsSummary } from '../netlify/functions/analytics-summary.m
 const env = { SUPABASE_URL:'https://pgzxphalazwsgizfsvkz.supabase.co', SUPABASE_PUBLISHABLE_KEY:'sb_publishable_test', AFLORA_GA_CLIENT_ID:'client', AFLORA_GA_CLIENT_SECRET:'secret', AFLORA_GA_REFRESH_TOKEN:'refresh' };
 const event = { httpMethod:'POST', headers:{ origin:'https://aflorapreservada.com.br', authorization:'Bearer test.jwt', 'content-type':'application/json' }, body:'{}' };
 const metrics = ['totalUsers','sessions','screenPageViews'];
-function setup({admin=true, tokenStatus=200, invalid=false, userStatus=200, config=env, empty=false, optionalFail=false, videoFail=false, videoRows=null, acquisitionRows=null, clickRows=null, acquisitionFail=false, clicksFail=false, clicksThreshold=false}={}) {
+function setup({admin=true, tokenStatus=200, invalid=false, userStatus=200, config=env, empty=false, optionalFail=false, videoFail=false, videoRows=null, acquisitionRows=null, clickRows=null, acquisitionFail=false, clicksFail=false, clicksThreshold=false, realtimeFail=false}={}) {
  const calls=[];
  const handler=createAnalyticsSummary({env:config, fetchImpl:async (url,options)=>{
   calls.push({url,options});
   if(url.endsWith('/auth/v1/user')) return Response.json({id:'user'}, {status:userStatus});
   if(url.endsWith('/rpc/is_admin')) return Response.json(admin);
   if(url.includes('oauth2.googleapis.com')) return Response.json({access_token:'access'}, {status:tokenStatus});
+  if(url.endsWith(':runRealtimeReport')) {
+   if(realtimeFail) return Response.json({}, {status:500});
+   const body=JSON.parse(options.body), dims=body.dimensions.map(d=>d.name), names=body.metrics.map(m=>m.name);
+   return Response.json({metricHeaders:names.map(name=>({name})), ...(dims.length?{dimensionHeaders:dims.map(name=>({name}))}:{}),rowCount:dims.length?3:1,rows:dims.length?['item_impression','collection_view','store_click'].map((name,i)=>({dimensionValues:[{value:name}],metricValues:[{value:String(i+2)}]})):[{metricValues:[{value:'4'},{value:'7'}]}]});
+  }
   const body=JSON.parse(options.body), dims=body.dimensions?.map(x=>x.name) ?? [], names=body.metrics.map(x=>x.name);
   if(dims.includes('sessionCampaignName')) {
    const isClicks=!!body.dimensionFilter;
@@ -67,7 +72,8 @@ test('agrega eventos de vídeo e calcula taxas sem dividir por zero',async()=>{
  assert.equal(req.dateRanges[0].startDate,'29daysAgo'); assert.deepEqual(req.dimensionFilter.filter.inListFilter.values,['video_start','video_progress','video_complete','cta_impression','cta_click']);
 });
 test('vídeos indisponíveis ou marcos sem identificação não inventam números',async()=>{
- for(const opts of [{videoFail:true},{videoRows:[['video_progress','v1','Vídeo','(not set)',2]]},{videoRows:[['video_start','(not set)','Vídeo','(not set)',2]]}]) {const data=JSON.parse((await setup(opts).handler(event)).body); assert.equal(data.videos,null); assert.equal(data.visitors,2);}
+ const failed=JSON.parse((await setup({videoFail:true}).handler(event)).body); assert.equal(failed.videos,null); assert.equal(failed.videoPartial,false);
+ for(const opts of [{videoRows:[['video_progress','v1','Vídeo','(not set)',2]]},{videoRows:[['video_start','(not set)','Vídeo','(not set)',2]]}]) {const data=JSON.parse((await setup(opts).handler(event)).body); assert.deepEqual(data.videos,[]); assert.equal(data.videoPartial,true); assert.equal(data.visitors,2);}
  assert.deepEqual(JSON.parse((await setup({empty:true}).handler(event)).body).videos,[]);
 });
 
@@ -82,4 +88,19 @@ test('falhas e limites do GA4 não inventam cliques ou suprimem módulos anterio
  const acquisitionRows=[{dims:['instagram','social','campanha','conteudo'],values:[1,1,1]}];
  for(const opts of [{clicksFail:true},{clicksThreshold:true,clickRows:[]}]) { const data=JSON.parse((await setup({...opts,acquisitionRows}).handler(event)).body); assert.equal(data.acquisition[0].storeClicks,null); assert.equal(data.visitors,2); }
  const unavailable=JSON.parse((await setup({acquisitionFail:true}).handler(event)).body); assert.equal(unavailable.acquisition,null); assert.equal(unavailable.visitors,2);
+});
+
+test('vídeos válidos sobrevivem a linhas incompatíveis e diagnóstico é agregado',async()=>{
+ const original=console.info, logs=[]; console.info=(...args)=>logs.push(args);
+ try {const rows=[['video_start','v1','Vídeo','(not set)',3],['video_progress','v1','Vídeo','(not set)',2],['video_start','(not set)','privado','(not set)',2],['video_complete','v1','Vídeo','(not set)','inválido']]; const data=JSON.parse((await setup({videoRows:rows}).handler(event)).body);
+ assert.equal(data.videoPartial,true); assert.equal(data.videos[0].plays,3); assert.equal(data.videos.length,1);
+ const log=logs.find(x=>x[0]==='[analytics-summary] videos rows'); assert.deepEqual(log[1],{received:4,accepted:1,discarded:3}); assert.ok(!JSON.stringify(logs).includes('privado'));
+ } finally {console.info=original;}
+});
+test('tempo real exige administração e consulta janela fixa independente do histórico',async()=>{
+ const denied=setup({admin:false}); assert.equal((await denied.handler({...event,body:'{"mode":"realtime"}'})).statusCode,403); assert.ok(denied.calls.every(c=>c.url.startsWith(env.SUPABASE_URL)));
+ const {handler,calls}=setup(); const response=await handler({...event,body:'{"mode":"realtime"}'}); assert.deepEqual(JSON.parse(response.body),{ok:true,activeUsers:4,views:7,impressions:2,collections:3,storeClicks:4});
+ const requests=calls.filter(c=>c.url.includes('analyticsdata')); assert.equal(requests.length,2); for(const req of requests) { assert.ok(req.url.endsWith(':runRealtimeReport')); assert.deepEqual(JSON.parse(req.options.body).minuteRanges,[{startMinutesAgo:29,endMinutesAgo:0}]); }
+ assert.equal((await handler({...event,body:'{"mode":"realtime","period":"7"}'})).statusCode,400);
+ assert.equal((await setup({realtimeFail:true}).handler({...event,body:'{"mode":"realtime"}'})).statusCode,502);
 });
