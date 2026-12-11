@@ -1,19 +1,20 @@
 import { navigateTo } from '../utils/navigation';
-import {
-  universes,
-  type Universe,
-} from '../data/content';
+import { type Universe } from '../data/content';
 
 type CollectionFrameProps = {
   universe: Universe;
+  index: number;
 };
 
 export function CollectionFrame({
   universe,
+  index,
 }: CollectionFrameProps) {
+  const isAdditionalCollection = universe.id === 'casa' || universe.id === 'fe';
+  const target = `/colecoes?${isAdditionalCollection ? 'colecao' : 'elemento'}=${universe.id}`;
   return (
     <a
-      href={`/colecoes?elemento=${universe.id}`}
+      href={target}
       onClick={(event) => {
         if (
           event.button !== 0 ||
@@ -26,12 +27,13 @@ export function CollectionFrame({
         }
 
         event.preventDefault();
-        navigateTo(`/colecoes?elemento=${universe.id}`);
+        navigateTo(target);
       }}
       aria-label={`Ver coleção ${universe.name}`}
       className="collection-frame"
       style={{
         backgroundImage: `
+          ${isAdditionalCollection ? 'linear-gradient(rgba(0,0,0,.2), rgba(0,0,0,.2)),' : ''}
           linear-gradient(
             180deg,
             rgba(33,44,26,.05),
@@ -44,7 +46,7 @@ export function CollectionFrame({
       <div className="frame-top">
         <span>coleção</span>
         <span>
-          0{universes.indexOf(universe) + 1}
+          0{index + 1}
         </span>
       </div>
 
