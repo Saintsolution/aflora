@@ -14,11 +14,23 @@ import type {
 } from 'react';
 
 import { SectionKicker } from './SectionKicker';
+import { track } from '../lib/analytics/metrics';
+import { productMetrics } from '../lib/analytics/products';
+import { useImpression } from '../lib/analytics/useImpression';
 import { getProductCollection, getProductCollectionLabel } from '../lib/collections';
 import { navigateTo } from '../utils/navigation';
 import {
   type Product,
 } from '../lib/products';
+
+function CarouselPiece({ piece, index, href, onClick }: { piece: Product; index: number; href: string; onClick: (event: ReactMouseEvent<HTMLAnchorElement>) => void }) {
+  const data = productMetrics(piece, 'carrossel');
+  const ref = useImpression(`carrossel:${piece.id}`, data);
+  return <a ref={ref as React.Ref<HTMLAnchorElement>} className={`piece-item${piece.available === false ? ' is-sold-out' : ''}`} href={href} onClick={onClick} draggable={false} data-index={index}>
+    <img src={piece.image_url || ''} loading="lazy" decoding="async" alt={nomeFashion(piece.name)} draggable={false} />
+    <span><strong>{nomeFashion(piece.name)}</strong>{getProductCollectionLabel(piece) && <small>Coleção {getProductCollectionLabel(piece)}</small>}{piece.available === false && <small className="sold-out">ESGOTADO</small>}</span>
+  </a>;
+}
 
 export function AvailablePieces() {
   const [products, setProducts] = useState<Product[]>([]);
@@ -301,30 +313,11 @@ export function AvailablePieces() {
       >
         <div className="marquee-track">
           {loop.map((piece, index) => (
-            <a
-              className={`piece-item${piece.available === false ? ' is-sold-out' : ''}`}
-              href={getPieceLink(piece)}
-              key={`${piece.id}-${index}`}
-              onClick={impedirCliqueDepoisDoArraste}
-              draggable={false}
-            >
-              <img
-                src={piece.image_url || ''}
-                loading="lazy"
-                decoding="async"
-                alt={nomeFashion(piece.name)}
-                draggable={false}
-              />
-
-              <span>
-                <strong>{nomeFashion(piece.name)}</strong>
-
-                {getProductCollectionLabel(piece) && <small>
-                  Coleção {getProductCollectionLabel(piece)}
-                </small>}
-                {piece.available === false && <small className="sold-out">ESGOTADO</small>}
-              </span>
-            </a>
+            <CarouselPiece key={`${piece.id}-${index}`} piece={piece} index={index} href={getPieceLink(piece)} onClick={event => {
+              if (arrasteRef.current.moveu) { impedirCliqueDepoisDoArraste(event); return; }
+              track('item_click', productMetrics(piece, 'carrossel'));
+              impedirCliqueDepoisDoArraste(event);
+            }} />
           ))}
         </div>
       </div>

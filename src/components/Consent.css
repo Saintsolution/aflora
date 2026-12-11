@@ -1,0 +1,9 @@
+.consent-banner { position: fixed; z-index: 1000; left: 1rem; bottom: 1rem; max-width: 34rem; padding: 1rem; border-radius: 14px; background: #f5efe5; color: #30291f; box-shadow: 0 3px 20px #0003; font-size: .85rem; }
+.consent-banner a { text-decoration: underline; }
+.consent-banner div { display: flex; gap: .5rem; margin-top: .8rem; }
+.consent-banner button, .consent-settings { padding: .5rem .9rem; border: 1px solid #755747; border-radius: 999px; color: #30291f; background: #e9dfcf; cursor: pointer; }
+.consent-settings { position: fixed; bottom: .5rem; right: .5rem; z-index: 100; font-size: .7rem; opacity: .85; }
+@media (max-width: 600px) {
+  .consent-settings { bottom: 4rem; }
+  .video-page + .consent-settings { bottom: .5rem; }
+}

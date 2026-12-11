@@ -2,6 +2,10 @@ import { fetchPublicProducts, getCatalogNotice } from '../lib/catalog';
 import { nomeFashion } from '../lib/catalog/nomeFashion';
 import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { ExternalLink } from 'lucide-react';
+import { track, trackCollection, getConsent, subscribeConsent } from '../lib/analytics/metrics';
+import { productMetrics } from '../lib/analytics/products';
+import { useImpression } from '../lib/analytics/useImpression';
+import { useSyncExternalStore } from 'react';
 
 import { Header } from '../components/Header';
 import { Footer } from '../components/Footer';
@@ -66,6 +70,8 @@ function getSelectedCollection() {
 
 export function CollectionProductCard({ piece, label }: { piece: Product; label?: string }) {
   const productUrl = piece.product_url?.trim();
+  const data = productMetrics(piece, 'colecoes');
+  const ref = useImpression(`colecoes:${piece.id}`, data);
 
   const content = (
     <>
@@ -113,6 +119,8 @@ export function CollectionProductCard({ piece, label }: { piece: Product; label?
   return productUrl ? (
     <a
       key={piece.id}
+      ref={ref as React.Ref<HTMLAnchorElement>}
+      onClick={() => track('store_click', data)}
       className="collection-product-card"
       href={productUrl}
       target="_blank"
@@ -123,6 +131,7 @@ export function CollectionProductCard({ piece, label }: { piece: Product; label?
   ) : (
     <div
       key={piece.id}
+      ref={ref as React.Ref<HTMLDivElement>}
       className="collection-product-card"
     >
       {content}
@@ -132,6 +141,8 @@ export function CollectionProductCard({ piece, label }: { piece: Product; label?
 
 export function Colecoes() {
   const [selected, setSelected] = useState(getSelectedCollection);
+  const consent = useSyncExternalStore(subscribeConsent, getConsent);
+  useEffect(() => { if (consent === 'accepted') { const c = collections.find(x => x.id === selected); trackCollection(selected, c?.name || ''); } }, [selected, consent]);
   const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);

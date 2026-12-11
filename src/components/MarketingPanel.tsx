@@ -1,0 +1,64 @@
+import { useEffect, useState } from 'react';
+import { supabase } from '../integrations/supabase/client';
+import { fetchMarketingSummary, type MarketingSummary } from '../lib/marketing';
+
+const messages: Record<string, string> = {
+  session: 'Sua sessão expirou. Entre novamente para consultar os dados.',
+  access: 'Somente a administração pode consultar os dados de marketing.',
+  unavailable: 'Não foi possível carregar os dados de marketing agora. Tente novamente em instantes.',
+};
+
+export function MarketingPanel() {
+  const [summary, setSummary] = useState<MarketingSummary | null>(null);
+  const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [message, setMessage] = useState('');
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    async function load() {
+      setState('loading'); setSummary(null); setMessage('');
+      try {
+        const { data, error } = await supabase.auth.getSession();
+        if (controller.signal.aborted) return;
+        if (error || !data.session?.access_token) throw new Error('session');
+        const result = await fetchMarketingSummary(data.session.access_token, AbortSignal.any([controller.signal, AbortSignal.timeout(40000)]));
+        if (!controller.signal.aborted) { setSummary(result); setState('ready'); }
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setMessage(messages[error instanceof Error ? error.message : ''] || messages.unavailable);
+          setState('error');
+        }
+      }
+    }
+    void load();
+    return () => controller.abort();
+  }, [attempt]);
+
+  const metrics = summary && [
+    { label: 'Visitantes', value: summary.visitors, detail: 'Pessoas únicas' },
+    { label: 'Sessões', value: summary.sessions, detail: 'Visitas ao site' },
+    { label: 'Visualizações', value: summary.views, detail: 'Páginas visualizadas' },
+  ];
+
+  return (
+    <section aria-labelledby="marketing-title" style={{ marginTop: 32, padding: '28px', background: '#f8f4ec', border: '1px solid rgba(38,50,31,.14)' }}>
+      <p style={{ margin: '0 0 8px', color: '#8a7b58', fontSize: 11, letterSpacing: '.18em', textTransform: 'uppercase' }}>Aflora em números</p>
+      <h2 id="marketing-title" style={{ fontFamily: '"Cormorant Garamond", serif', fontSize: 32, fontWeight: 400, margin: '0 0 8px' }}>Marketing</h2>
+      <p style={{ color: '#66705f', lineHeight: 1.6, margin: '0 0 20px' }}>Últimos 7 dias, incluindo hoje. Os dados de hoje ainda podem mudar.</p>
+      {state === 'loading' && <p role="status" style={{ color: '#66705f' }}>Carregando dados de marketing…</p>}
+      {state === 'error' && <div><p role="alert" style={{ color: '#9b3f34', lineHeight: 1.6 }}>{message}</p>
+        <button type="button" onClick={() => setAttempt(value => value + 1)} style={{ marginTop: 12, padding: '11px 16px', border: '1px solid rgba(38,50,31,.3)', background: 'transparent', color: '#26321f', cursor: 'pointer' }}>Tentar novamente</button></div>}
+      {state === 'ready' && metrics && <>
+        <dl style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 180px), 1fr))', gap: 12, margin: 0 }}>
+          {metrics.map(metric => <div key={metric.label} style={{ background: '#fffdf8', padding: '20px', border: '1px solid rgba(38,50,31,.1)' }}>
+            <dt style={{ color: '#66705f', fontSize: 12, letterSpacing: '.08em', textTransform: 'uppercase' }}>{metric.label}</dt>
+            <dd style={{ margin: '10px 0 4px', color: '#26321f', fontFamily: '"Cormorant Garamond", serif', fontSize: 38, lineHeight: 1 }}>{metric.value.toLocaleString('pt-BR')}</dd>
+            <dd style={{ margin: 0, color: '#66705f', fontSize: 12 }}>{metric.detail}</dd>
+          </div>)}
+        </dl>
+        {summary?.subjectToThresholding && <p role="status" style={{ marginTop: 16, color: '#8a5d30', lineHeight: 1.5 }}>O Google Analytics aplicou limites de privacidade; alguns dados podem não aparecer.</p>}
+      </>}
+    </section>
+  );
+}

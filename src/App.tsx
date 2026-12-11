@@ -13,6 +13,10 @@ import { Caderno } from './pages/Caderno';
 import { Contato } from './pages/Contato';
 import { ResetPassword } from './pages/ResetPassword';
 import { Video } from './pages/Video';
+import { Privacidade } from './pages/Privacidade';
+import { Consent } from './components/Consent';
+import { getConsent, subscribeConsent, trackPage, isolatePrivateContext } from './lib/analytics/metrics';
+import { isPublicAnalyticsPath } from './lib/analytics/sanitize';
 import { videos } from './data/videos';
 import { recoverySnapshot, subscribeRecovery } from './lib/passwordRecovery';
 
@@ -43,6 +47,8 @@ export default function App() {
     };
   }, []);
 
+  const consent = useSyncExternalStore(subscribeConsent, getConsent);
+
   const pathname =
     path.split('?')[0];
 
@@ -50,10 +56,20 @@ export default function App() {
 
   const showRecovery = pathname === '/redefinir-senha' || (recovery !== 'idle');
 
+  useEffect(() => {
+    if (showRecovery) isolatePrivateContext();
+  }, [showRecovery]);
+
+  useEffect(() => {
+    if (!showRecovery && isPublicAnalyticsPath(pathname) && consent === 'accepted') trackPage();
+  }, [pathname, path, consent, showRecovery]);
+
   if (showRecovery) {
     page = <ResetPassword />;
   } else if (videos[pathname]) {
     page = <Video key={pathname} video={videos[pathname]} />;
+  } else if (pathname === '/privacidade') {
+    page = <Privacidade />;
   } else if (pathname === '/historia') {
     page = <Historia />;
   } else if (pathname === '/caderno') {
@@ -71,6 +87,7 @@ export default function App() {
   return (
     <>
       {page}
+      {!showRecovery && isPublicAnalyticsPath(pathname) && <Consent />}
 
       {pathname !== '/admin' && !videos[pathname] && !showRecovery && (
         <PlaylistWelcome />

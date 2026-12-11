@@ -69,7 +69,7 @@ export function Footer() {
           Aflora
         </span>
 
-        <a href="#">
+        <a href="/privacidade">
           Política de privacidade
         </a>
 

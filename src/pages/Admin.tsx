@@ -8,6 +8,7 @@ import type { User } from '@supabase/supabase-js';
 
 import { supabase } from '../integrations/supabase/client';
 import { CatalogSyncPanel } from '../components/CatalogSyncPanel';
+import { MarketingPanel } from '../components/MarketingPanel';
 
 type CadernoPost = {
  id: string;
@@ -844,6 +845,7 @@ export function Admin() {
 
 
        <CatalogSyncPanel />
+       <MarketingPanel />
 
        <section style={{ marginTop: 72 }}>
          <div style={{ marginBottom: 20 }}>

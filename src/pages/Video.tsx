@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { track } from '../lib/analytics/metrics';
 import './Video.css';
 
 type WistiaVideo = {
@@ -24,10 +25,25 @@ export function Video({ video }: { video: { id: string; title: string } }) {
   useEffect(() => {
     let active = true;
     let player: WistiaVideo | undefined;
+    let started = false;
+    let completed = false;
+    let ctaSeen = false;
+    const milestones = new Set<number>();
+    const data = { video_id: video.id, video_title: video.title };
+    const onPlay = () => {
+      if (completed) { started = false; completed = false; ctaSeen = false; milestones.clear(); }
+      if (!started && track('video_start', data)) started = true;
+    };
+    const onEnd = () => { if (!completed && track('video_complete', { ...data, video_percent: 100 })) completed = true; };
     const onTimeChange = (time: number) => {
       if (!active || !player) return;
       const duration = player.duration();
-      setShowStore(Number.isFinite(duration) && duration > 0 && time >= Math.max(0, duration - 15));
+      const show = Number.isFinite(duration) && duration > 0 && time >= Math.max(0, duration - 15);
+      setShowStore(show);
+      if (show && !ctaSeen && track('cta_impression', { ...data, cta_id: 'conheca_loja' })) ctaSeen = true;
+      if (started && duration > 0) for (const percent of [25, 50, 75]) {
+        if (time / duration >= percent / 100 && !milestones.has(percent) && track('video_progress', { ...data, video_percent: percent })) milestones.add(percent);
+      }
     };
     const queueItem: WistiaQueueItem = {
       id: video.id,
@@ -35,6 +51,8 @@ export function Video({ video }: { video: { id: string; title: string } }) {
         if (!active) return;
         player = readyPlayer;
         player.bind('timechange', onTimeChange);
+        player.bind('play', onPlay);
+        player.bind('end', onEnd);
       },
     };
     window._wq = window._wq || [];
@@ -51,8 +69,10 @@ export function Video({ video }: { video: { id: string; title: string } }) {
     return () => {
       active = false;
       player?.unbind('timechange', onTimeChange);
+      player?.unbind('play', onPlay);
+      player?.unbind('end', onEnd);
     };
-  }, [video.id]);
+  }, [video.id, video.title]);
 
   return (
     <main className="video-page" aria-label={video.title}>
@@ -62,7 +82,7 @@ export function Video({ video }: { video: { id: string; title: string } }) {
           aria-label={video.title}
         />
         {showStore && (
-          <a className="video-page__store" href="https://aflorapreservada.com.br/">
+          <a className="video-page__store" href="https://aflorapreservada.com.br/" onClick={() => track('cta_click', { video_id: video.id, video_title: video.title, cta_id: 'conheca_loja' })}>
             Conheça a loja
           </a>
         )}
