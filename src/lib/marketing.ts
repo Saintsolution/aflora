@@ -8,6 +8,7 @@ export type MarketingSummary = {
   storeClicks: number | null;
   videos: { id: string; title: string; plays: number; progress25: number; progress50: number; progress75: number; completions: number; ctaImpressions: number; ctaClicks: number; completionRate: number | null; clickRate: number | null }[] | null;
   acquisition: { source: string; medium: string; campaign: string; content: string; visitors: number; sessions: number; engagedSessions: number; engagementRate: number | null; storeClicks: number | null }[] | null;
+  previous: { visitors: number; sessions: number; views: number } | null;
   videoPartial: boolean;
   subjectToThresholding: boolean;
   period: { start: string; end: 'today'; timeZone: string | null };
@@ -23,7 +24,7 @@ export async function fetchMarketingSummary(token: string, signal: AbortSignal, 
   if (response.status === 403) throw new Error('access');
   if (!response.ok) throw new Error('unavailable');
   const data = await response.json();
-  if (data?.ok !== true || typeof data.videoPartial !== 'boolean' || !['visitors', 'sessions', 'views'].every(key => count(data[key]))
+  if (data?.ok !== true || !(data.previous === null || (data.previous && ['visitors', 'sessions', 'views'].every(key => count(data.previous[key])))) || typeof data.videoPartial !== 'boolean' || !['visitors', 'sessions', 'views'].every(key => count(data[key]))
     || typeof data.subjectToThresholding !== 'boolean' || data.period?.start !== starts[period] || data.period?.end !== 'today'
     || (data.period.timeZone !== null && typeof data.period.timeZone !== 'string')
     || !Array.isArray(data.daily) || data.daily.length > 90 || !data.daily.every((d: MarketingSummary['daily'][number]) => /^\d{8}$/.test(d.date) && count(d.visitors) && count(d.sessions) && count(d.views))

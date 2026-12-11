@@ -4,7 +4,7 @@ import { createAnalyticsSummary } from '../netlify/functions/analytics-summary.m
 const env = { SUPABASE_URL:'https://pgzxphalazwsgizfsvkz.supabase.co', SUPABASE_PUBLISHABLE_KEY:'sb_publishable_test', AFLORA_GA_CLIENT_ID:'client', AFLORA_GA_CLIENT_SECRET:'secret', AFLORA_GA_REFRESH_TOKEN:'refresh' };
 const event = { httpMethod:'POST', headers:{ origin:'https://aflorapreservada.com.br', authorization:'Bearer test.jwt', 'content-type':'application/json' }, body:'{}' };
 const metrics = ['totalUsers','sessions','screenPageViews'];
-function setup({admin=true, tokenStatus=200, invalid=false, userStatus=200, config=env, empty=false, optionalFail=false, videoFail=false, videoRows=null, acquisitionRows=null, clickRows=null, acquisitionFail=false, clicksFail=false, clicksThreshold=false, realtimeFail=false}={}) {
+function setup({admin=true, tokenStatus=200, invalid=false, userStatus=200, config=env, empty=false, optionalFail=false, videoFail=false, videoRows=null, acquisitionRows=null, clickRows=null, acquisitionFail=false, clicksFail=false, clicksThreshold=false, realtimeFail=false, previousFail=false, previousEmpty=false, previousThreshold=false}={}) {
  const calls=[];
  const handler=createAnalyticsSummary({env:config, fetchImpl:async (url,options)=>{
   calls.push({url,options});
@@ -17,6 +17,10 @@ function setup({admin=true, tokenStatus=200, invalid=false, userStatus=200, conf
    return Response.json({metricHeaders:names.map(name=>({name})), ...(dims.length?{dimensionHeaders:dims.map(name=>({name}))}:{}),rowCount:dims.length?3:1,rows:dims.length?['item_impression','collection_view','store_click'].map((name,i)=>({dimensionValues:[{value:name}],metricValues:[{value:String(i+2)}]})):[{metricValues:[{value:'4'},{value:'7'}]}]});
   }
   const body=JSON.parse(options.body), dims=body.dimensions?.map(x=>x.name) ?? [], names=body.metrics.map(x=>x.name);
+  const previousReport = !dims.length && body.dateRanges?.[0]?.endDate !== 'today';
+  if(previousReport && previousFail) return Response.json({}, {status:500});
+  if(previousReport && previousEmpty) return Response.json({metricHeaders:names.map(name=>({name})),rowCount:0});
+  if(previousReport && previousThreshold) return Response.json({metricHeaders:names.map(name=>({name})),rowCount:1,rows:[{metricValues:names.map(()=>({value:'2'}))}],metadata:{subjectToThresholding:true}});
   if(dims.includes('sessionCampaignName')) {
    const isClicks=!!body.dimensionFilter;
    if((isClicks && clicksFail) || (!isClicks && acquisitionFail)) return Response.json({}, {status:400});
@@ -42,8 +46,8 @@ test('consulta totais, série diária e origens para cada período permitido',as
   const data=JSON.parse(result.body); assert.equal(data.period.start,start); assert.deepEqual([data.visitors,data.sessions,data.views],[2,3,4]);
   assert.deepEqual(data.daily,[{date:'20261210',visitors:2,sessions:3,views:4}]); assert.deepEqual(data.sources,[{source:'google',medium:'organic',sessions:2}]);
   const token=calls.find(c=>c.url.includes('oauth2')); assert.equal(new URLSearchParams(token.options.body).get('grant_type'),'refresh_token');
-  const reports=calls.filter(c=>c.url.includes('analyticsdata')); assert.equal(reports.length,9);
-  for(const report of reports){ assert.equal(report.url,'https://analyticsdata.googleapis.com/v1beta/properties/567750520:runReport'); assert.equal(JSON.parse(report.options.body).dateRanges[0].startDate,start); }
+  const reports=calls.filter(c=>c.url.includes('analyticsdata')); assert.equal(reports.length,period === 'today' ? 9 : 10);
+  for(const report of reports){ assert.equal(report.url,'https://analyticsdata.googleapis.com/v1beta/properties/567750520:runReport'); const range=JSON.parse(report.options.body).dateRanges[0]; if(range.endDate==='today') assert.equal(range.startDate,start); else { assert.equal(range.startDate,`${Number(period)*2-1}daysAgo`); assert.equal(range.endDate,`${period}daysAgo`); } }
   assert.deepEqual(JSON.parse(reports[0].options.body).metrics.map(m=>m.name),metrics);
   assert.deepEqual(data.products,[{id:'a1234567-1234-4321-abcd-123456789abc',name:'Peça',impressions:2,clicks:0,ctr:0}]);
   assert.deepEqual(data.collections,[{id:'agua',name:'Água',views:2}]); assert.equal(data.storeClicks,2);
@@ -103,4 +107,10 @@ test('tempo real exige administração e consulta janela fixa independente do hi
  const requests=calls.filter(c=>c.url.includes('analyticsdata')); assert.equal(requests.length,2); for(const req of requests) { assert.ok(req.url.endsWith(':runRealtimeReport')); assert.deepEqual(JSON.parse(req.options.body).minuteRanges,[{startMinutesAgo:29,endMinutesAgo:0}]); }
  assert.equal((await handler({...event,body:'{"mode":"realtime","period":"7"}'})).statusCode,400);
  assert.equal((await setup({realtimeFail:true}).handler({...event,body:'{"mode":"realtime"}'})).statusCode,502);
+});
+
+test('comparação usa período anterior equivalente e não impede o relatório em falhas',async()=>{
+ for(const [period,expected] of [['7',{startDate:'13daysAgo',endDate:'7daysAgo'}],['30',{startDate:'59daysAgo',endDate:'30daysAgo'}],['90',{startDate:'179daysAgo',endDate:'90daysAgo'}]]) { const {handler,calls}=setup(); const data=JSON.parse((await handler({...event,body:JSON.stringify({period})})).body); assert.deepEqual(data.previous,{visitors:2,sessions:3,views:4}); assert.ok(calls.some(c=>c.url.endsWith(':runReport') && JSON.stringify(JSON.parse(c.options.body).dateRanges[0])===JSON.stringify(expected))); }
+ for(const opts of [{previousFail:true},{previousEmpty:true},{previousThreshold:true}]) { const data=JSON.parse((await setup(opts).handler(event)).body); assert.equal(data.previous,null); assert.equal(data.visitors,2); }
+ assert.equal(JSON.parse((await setup().handler({...event,body:'{"period":"today"}'})).body).previous,null);
 });

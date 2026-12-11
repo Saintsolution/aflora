@@ -89,10 +89,10 @@ export function createAnalyticsSummary({ env = process.env, fetchImpl = fetch } 
             impressions: counts.item_impression, collections: counts.collection_view, storeClicks: counts.store_click });
         } catch { console.info('[analytics-summary] realtime unavailable'); return reply(502, { error: 'analytics_upstream_failed' }); }
       }
-      const runReport = async (stage, dimensions, metrics, limit, eventNames) => {
+      const runReport = async (stage, dimensions, metrics, limit, eventNames, dateRange = { startDate: start, endDate: 'today' }) => {
         const response = await fetchImpl(REPORT_URL, {
           method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ dateRanges: [{ startDate: start, endDate: 'today' }], metrics: metrics.map(name => ({ name })),
+          body: JSON.stringify({ dateRanges: [dateRange], metrics: metrics.map(name => ({ name })),
             ...(dimensions.length ? { dimensions: dimensions.map(name => ({ name })) } : {}),
             ...(limit ? { limit: String(limit), orderBys: [{ metric: { metricName: metrics[0] }, desc: true }] } : {}),
             ...(eventNames ? { dimensionFilter: { filter: { fieldName: 'eventName', inListFilter: { values: eventNames } } } } : {}) }),
@@ -127,6 +127,17 @@ export function createAnalyticsSummary({ env = process.env, fetchImpl = fetch } 
       ]);
       if (total.rows.length > 1 || daily.rows.length > 90 || daily.rows.some(row => !/^\d{8}$/.test(row.dims[0]))) throw new Error('invalid_report');
       const values = total.rows[0]?.values ?? [0, 0, 0];
+      let previous = null;
+      if (period !== 'today' && total.rows.length === 1 && !total.data.metadata?.subjectToThresholding) {
+        const days = Number(period);
+        try {
+          const report = await runReport('previous', [], METRICS, undefined, undefined, { startDate: `${2 * days - 1}daysAgo`, endDate: `${days}daysAgo` });
+          if (report.rows.length === 1 && !report.data.metadata?.subjectToThresholding) {
+            const [visitors, sessions, views] = report.rows[0].values;
+            previous = { visitors, sessions, views };
+          }
+        } catch { console.info('[analytics-summary] previous unavailable'); }
+      }
       // Custom dimensions must be registered in GA4. A missing dimension must not
       // make the existing overview unavailable or be represented as zero.
       const optional = async (stage, dims, events) => {
@@ -209,7 +220,7 @@ export function createAnalyticsSummary({ env = process.env, fetchImpl = fetch } 
         visitors: values[0], sessions: values[1], views: values[2],
         daily: daily.rows.map(({ dims, values: v }) => ({ date: dims[0], visitors: v[0], sessions: v[1], views: v[2] })).sort((a, b) => a.date.localeCompare(b.date)),
         sources: sources.rows.map(({ dims, values: v }) => ({ source: dims[0], medium: dims[1], sessions: v[0] })),
-        products, collections, storeClicks, videos, videoPartial, acquisition,
+        products, collections, storeClicks, videos, videoPartial, acquisition, previous,
         subjectToThresholding: [total, daily, sources, productReport, collectionReport, storeReport, videoReport, acquisitionReport, acquisitionClicks].some(report => report?.data.metadata?.subjectToThresholding === true) });
     } catch { console.info('[analytics-summary] report error'); return reply(502, { error: 'analytics_upstream_failed' }); }
   };

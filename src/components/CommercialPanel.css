@@ -1,0 +1,20 @@
+.commercial-panel { color: #34442f; }
+.commercial-panel > h3 { font: 400 30px 'Cormorant Garamond', serif; margin: 0 0 6px; }
+.commercial-panel > p, .commercial-note { color: #66705f; line-height: 1.6; font-size: .8rem; }
+.commercial-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); gap: 10px; margin: 20px 0 8px; }
+.commercial-metrics > div, .commercial-card { background: #fffdf8; border: 1px solid rgba(38,50,31,.1); border-radius: 10px; padding: 18px; min-width: 0; }
+.commercial-metrics dt { font-size: .72rem; color: #66705f; }
+.commercial-metrics dd { font: 400 26px 'Cormorant Garamond', serif; margin: 8px 0 0; overflow-wrap: anywhere; }
+.commercial-summaries { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; margin: 16px 0; }
+.commercial-card h4 { font: 400 23px 'Cormorant Garamond', serif; margin: 0 0 12px; }
+.commercial-card ul { list-style: none; padding: 0; margin: 0; }
+.commercial-card li { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 9px 0; border-bottom: 1px solid #eceee7; font-size: .8rem; overflow-wrap: anywhere; }
+.commercial-card button { cursor: pointer; color: #34442f; background: transparent; border: 1px solid #c2cbb9; border-radius: 4px; padding: 7px 10px; margin: 3px; }
+.commercial-card button:disabled { opacity: .55; cursor: wait; }
+.commercial-switch { margin-bottom: 12px; }
+.commercial-switch button[aria-pressed='true'] { background: #e7eee2; border-color: #78916a; }
+.commercial-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr)); gap: 12px; margin-bottom: 14px; }
+.commercial-fields label { display: flex; flex-direction: column; gap: 5px; font-size: .78rem; color: #66705f; }
+.commercial-fields input, .commercial-fields select, .commercial-fields textarea { width: 100%; box-sizing: border-box; padding: 9px; color: #26321f; background: white; border: 1px solid #c5cebd; border-radius: 4px; font: inherit; }
+.commercial-note-field { grid-column: 1 / -1; }
+.commercial-fields textarea { min-height: 70px; resize: vertical; }
