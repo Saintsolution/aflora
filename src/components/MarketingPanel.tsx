@@ -1,9 +1,20 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import './MarketingPanel.css';
 import { fetchPublicProducts } from '../lib/catalog';
 import { supabase } from '../integrations/supabase/client';
 import { fetchMarketingSummary, type MarketingSummary, type MarketingPeriod } from '../lib/marketing';
 
 const dayNumber = (date: string) => Date.UTC(Number(date.slice(0, 4)), Number(date.slice(4, 6)) - 1, Number(date.slice(6, 8))) / 86400000;
+function acquisitionLabel(source: string, medium: string) {
+  const src = source.toLowerCase(), med = medium.toLowerCase();
+  const social = /(^|[.\s/])(instagram|instagr\.am)([.\s/]|$)/.test(src) ? 'Instagram'
+    : /(^|[.\s/])(facebook|fb|fb\.com)([.\s/]|$)/.test(src) ? 'Facebook' : null;
+  const kind = ['cpc', 'ppc', 'paid', 'paid_social', 'paidsocial', 'paid-social', 'cpm'].includes(med) ? 'Pago'
+    : ['organic', 'organic_social', 'organic-social'].includes(med) ? 'Orgânico' : null;
+  return [social, kind].filter(Boolean).join(' · ');
+}
+const tabs = [{ id: 'overview', label: 'Visão geral' }, { id: 'jewelry', label: 'Joias e coleções' }, { id: 'videos', label: 'Vídeos' }, { id: 'campaigns', label: 'Campanhas e redes sociais' }] as const;
+type Tab = typeof tabs[number]['id'];
 const messages: Record<string, string> = {
   session: 'Sua sessão expirou. Entre novamente para consultar os dados.',
   access: 'Somente a administração pode consultar os dados de marketing.',
@@ -11,6 +22,8 @@ const messages: Record<string, string> = {
 };
 
 export function MarketingPanel() {
+  const [tab, setTab] = useState<Tab>('overview');
+  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const [summary, setSummary] = useState<MarketingSummary | null>(null);
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [message, setMessage] = useState('');
@@ -53,7 +66,7 @@ export function MarketingPanel() {
   ];
 
   return (
-    <section aria-labelledby="marketing-title" style={{ marginTop: 32, padding: '28px', background: '#f8f4ec', border: '1px solid rgba(38,50,31,.14)' }}>
+    <section aria-labelledby="marketing-title" className="marketing-panel">
       <p style={{ margin: '0 0 8px', color: '#8a7b58', fontSize: 11, letterSpacing: '.18em', textTransform: 'uppercase' }}>Aflora em números</p>
       <h2 id="marketing-title" style={{ fontFamily: '"Cormorant Garamond", serif', fontSize: 32, fontWeight: 400, margin: '0 0 8px' }}>Marketing</h2>
       <p style={{ color: '#66705f', lineHeight: 1.6, margin: '0 0 16px' }}>Os dados de hoje ainda podem mudar.</p>
@@ -62,10 +75,24 @@ export function MarketingPanel() {
           <option value="today">Hoje</option><option value="7">Últimos 7 dias</option><option value="30">Últimos 30 dias</option><option value="90">Últimos 90 dias</option>
         </select>
       </label>
-      {state === 'loading' && <p role="status" style={{ color: '#66705f' }}>Carregando dados de marketing…</p>}
+      <div className="marketing-tabs" role="tablist" aria-label="Áreas de marketing" onKeyDown={event => {
+        const index = tabs.findIndex(item => item.id === tab);
+        let next = index;
+        if (event.key === 'ArrowRight') next = (index + 1) % tabs.length;
+        else if (event.key === 'ArrowLeft') next = (index + tabs.length - 1) % tabs.length;
+        else if (event.key === 'Home') next = 0;
+        else if (event.key === 'End') next = tabs.length - 1;
+        else return;
+        event.preventDefault(); setTab(tabs[next].id); tabRefs.current[next]?.focus();
+      }}>
+        {tabs.map((item, index) => <button key={item.id} ref={element => { tabRefs.current[index] = element; }} type="button" role="tab" id={`marketing-tab-${item.id}`} aria-selected={tab === item.id} aria-controls="marketing-tab-content" tabIndex={tab === item.id ? 0 : -1} onClick={() => setTab(item.id)}>{item.label}</button>)}
+      </div>
+      <div id="marketing-tab-content" role="tabpanel" aria-labelledby={`marketing-tab-${tab}`} tabIndex={0}>
+      {state === 'loading' && <p role="status" style={{ color: '#66705f' }}>Buscando os dados do período. As informações de hoje ainda podem estar sendo processadas…</p>}
       {state === 'error' && <div><p role="alert" style={{ color: '#9b3f34', lineHeight: 1.6 }}>{message}</p>
         <button type="button" onClick={() => setAttempt(value => value + 1)} style={{ marginTop: 12, padding: '11px 16px', border: '1px solid rgba(38,50,31,.3)', background: 'transparent', color: '#26321f', cursor: 'pointer' }}>Tentar novamente</button></div>}
       {state === 'ready' && metrics && <>
+        {tab === 'overview' && <>
         <dl style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 180px), 1fr))', gap: 12, margin: 0 }}>
           {metrics.map(metric => <div key={metric.label} style={{ background: '#fffdf8', padding: '20px', border: '1px solid rgba(38,50,31,.1)' }}>
             <dt style={{ color: '#66705f', fontSize: 12, letterSpacing: '.08em', textTransform: 'uppercase' }}>{metric.label}</dt>
@@ -76,7 +103,7 @@ export function MarketingPanel() {
         {summary && <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 12, marginTop: 16 }}>
           <div style={{ background: '#fffdf8', padding: 20, minWidth: 0 }}>
             <h3 style={{ fontFamily: '"Cormorant Garamond", serif', fontSize: 24, fontWeight: 400, margin: '0 0 8px' }}>Sessões por dia</h3>
-            {summary.daily.length === 0 ? <p>Sem dados no período.</p> : <>
+            {summary.daily.length === 0 ? <p>Nenhum registro neste período.</p> : <>
               <svg viewBox="0 0 600 180" role="img" aria-label="Gráfico de sessões por dia" style={{ width: '100%', height: 'auto', display: 'block' }}>
                 <line x1="10" y1="165" x2="590" y2="165" stroke="#d4d9ce" />
                 {summary.daily.slice(1).map((d, i, all) => {
@@ -94,26 +121,55 @@ export function MarketingPanel() {
           </div>
           <div style={{ background: '#fffdf8', padding: 20, minWidth: 0 }}>
             <h3 style={{ fontFamily: '"Cormorant Garamond", serif', fontSize: 24, fontWeight: 400, margin: '0 0 12px' }}>Origens das sessões</h3>
-            {summary.sources.length === 0 ? <p>Sem dados no período.</p> : <ol style={{ paddingLeft: 22, margin: 0 }}>{summary.sources.map((source, i) => <li key={i} style={{ padding: '8px 0', overflowWrap: 'anywhere', color: '#44523b' }}>{source.source === '(direct)' && source.medium === '(none)' ? 'Acesso direto' : `${source.source} / ${source.medium}`} <strong style={{ float: 'right', marginLeft: 8 }}>{source.sessions.toLocaleString('pt-BR')}</strong></li>)}</ol>}
+            {summary.sources.length === 0 ? <p>Nenhum registro neste período.</p> : <ol style={{ paddingLeft: 22, margin: 0 }}>{summary.sources.map((source, i) => <li key={i} style={{ padding: '8px 0', overflowWrap: 'anywhere', color: '#44523b' }}>{source.source === '(direct)' && source.medium === '(none)' ? 'Acesso direto' : `${source.source} / ${source.medium}`} <strong style={{ float: 'right', marginLeft: 8 }}>{source.sessions.toLocaleString('pt-BR')}</strong></li>)}</ol>}
           </div>
         </div>}
-        {summary && <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 12, marginTop: 16 }}>
+        </>}
+        {tab === 'jewelry' && summary && <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 12, marginTop: 16 }}>
           <div style={{ background: '#fffdf8', padding: 20, minWidth: 0 }}>
             <h3>Peças</h3>
-            <label>Ordenar por <select value={ranking} onChange={e => setRanking(e.target.value as typeof ranking)}><option value="impressions">Impressões</option><option value="clicks">Cliques</option><option value="ctr">CTR</option></select></label>
-            {summary.products === null ? <p>Dados de peças indisponíveis no GA4.</p> : summary.products.length === 0 ? <p>Sem dados no período.</p> : <ol style={{ paddingLeft: 22 }}>{[...summary.products].sort((a, b) => (b[ranking] ?? -1) - (a[ranking] ?? -1)).map(p => <li key={p.id} style={{ padding: '8px 0' }}>
-              {images[p.id] && <img src={images[p.id]} alt="" style={{ width: 48, height: 48, objectFit: 'cover', float: 'left', marginRight: 10 }} />}
-              <strong>{p.name}</strong><br /><small>{p.impressions.toLocaleString('pt-BR')} impressões · {p.clicks.toLocaleString('pt-BR')} cliques · CTR {p.ctr === null ? '—' : `${(p.ctr * 100).toLocaleString('pt-BR', { maximumFractionDigits: 1 })}%`}</small><div style={{ clear: 'both' }} />
+            <label>Ordenar por <select value={ranking} onChange={e => setRanking(e.target.value as typeof ranking)}><option value="impressions">Impressões</option><option value="clicks">Cliques</option><option value="ctr">Taxa de cliques</option></select></label>
+            {summary.products === null ? <p>Não foi possível obter os dados das peças agora.</p> : summary.products.length === 0 ? <p>Nenhum registro neste período.</p> : <ol className="marketing-products" style={{ paddingLeft: 22 }}>{[...summary.products].sort((a, b) => (b[ranking] ?? -1) - (a[ranking] ?? -1)).map(p => <li key={p.id} style={{ padding: '8px 0' }}>
+              {images[p.id] && <img src={images[p.id]} alt="" style={{ width: 72, height: 72, objectFit: 'cover', float: 'left', marginRight: 14, borderRadius: 3 }} />}
+              <strong>{p.name}</strong><br /><small>{p.impressions.toLocaleString('pt-BR')} impressões · {p.clicks.toLocaleString('pt-BR')} cliques · Taxa de cliques {p.ctr === null ? '—' : `${(p.ctr * 100).toLocaleString('pt-BR', { maximumFractionDigits: 1 })}%`}</small><div style={{ clear: 'both' }} />
             </li>)}</ol>}
-            <small>CTR = cliques na peça / impressões. Eventos podem ocorrer em momentos diferentes.</small>
+            <small>Taxa de cliques: cliques divididos por exibições da peça. Os eventos podem ocorrer em momentos diferentes.</small>
           </div>
           <div style={{ background: '#fffdf8', padding: 20 }}><h3>Coleções visitadas</h3>
-            {summary.collections === null ? <p>Dados de coleções indisponíveis no GA4.</p> : summary.collections.length === 0 ? <p>Sem dados no período.</p> : <ol>{summary.collections.map(c => <li key={c.id}>{c.name}: {c.views.toLocaleString('pt-BR')}</li>)}</ol>}
-            <h3>Cliques para a Nuvemshop</h3><p>{summary.storeClicks === null ? 'Dados indisponíveis no GA4.' : summary.storeClicks.toLocaleString('pt-BR')}</p>
+            {summary.collections === null ? <p>Não foi possível obter os dados das coleções agora.</p> : summary.collections.length === 0 ? <p>Nenhum registro neste período.</p> : <ol>{summary.collections.map(c => <li key={c.id}>{c.name}: {c.views.toLocaleString('pt-BR')}</li>)}</ol>}
+            <h3>Cliques para a Nuvemshop</h3><p>{summary.storeClicks === null ? 'Dado indisponível no momento.' : summary.storeClicks.toLocaleString('pt-BR')}</p>
           </div>
+        </div>}
+        {tab === 'videos' && summary && <div className="marketing-card" style={{ marginTop: 16, padding: 20, background: '#fffdf8' }}>
+          <h3 style={{ fontFamily: '"Cormorant Garamond", serif', fontSize: 24, fontWeight: 400, margin: '0 0 12px' }}>Desempenho dos vídeos</h3>
+          {summary.videos === null ? <p>Não foi possível obter os dados dos vídeos agora.</p> : summary.videos.length === 0 ? <p>Nenhum registro de vídeo neste período.</p> : <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: 12 }}>
+            {summary.videos.map(video => <article key={video.id} style={{ border: '1px solid rgba(38,50,31,.1)', padding: 16 }}>
+              <h4 style={{ margin: '0 0 12px', fontFamily: '"Cormorant Garamond", serif', fontSize: 22, fontWeight: 400 }}>{video.title}</h4>
+              <dl style={{ margin: 0, color: '#44523b', lineHeight: 1.7 }}>
+                {([['Reproduções', video.plays], ['Progresso 25%', video.progress25], ['Progresso 50%', video.progress50], ['Progresso 75%', video.progress75], ['Conclusões', video.completions], ['Exibições do botão', video.ctaImpressions], ['Cliques no botão', video.ctaClicks]] as const).map(([label, value]) => <div key={label} style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}><dt>{label}</dt><dd style={{ margin: 0 }}>{value.toLocaleString('pt-BR')}</dd></div>)}
+                <div>Taxa de conclusão: {video.completionRate === null ? '—' : `${(video.completionRate * 100).toLocaleString('pt-BR', { maximumFractionDigits: 1 })}%`}</div>
+                <div>Taxa de clique no botão: {video.clickRate === null ? '—' : `${(video.clickRate * 100).toLocaleString('pt-BR', { maximumFractionDigits: 1 })}%`}</div>
+              </dl>
+            </article>)}
+          </div>}
+          <p style={{ color: '#66705f', fontSize: 12, marginBottom: 0 }}>Taxas: conclusões ÷ reproduções e cliques ÷ exibições do botão no período. Eventos podem ocorrer em visitas ou períodos diferentes.</p>
+        </div>}
+        {tab === 'campaigns' && summary && <div className="marketing-card" style={{ marginTop: 16, padding: 20, background: '#fffdf8', minWidth: 0 }}>
+          <h3 style={{ fontFamily: '"Cormorant Garamond", serif', fontSize: 24, fontWeight: 400, margin: '0 0 12px' }}>Campanhas e aquisição</h3>
+          {summary.acquisition === null ? <p>Não foi possível obter os dados das campanhas agora.</p> : summary.acquisition.length === 0 ? <p>Nenhum registro neste período.</p> : <div style={{ overflowX: 'auto' }}><table style={{ width: '100%', minWidth: 850, borderCollapse: 'collapse', textAlign: 'left', color: '#44523b', fontSize: 13 }}>
+            <thead><tr>{['Origem / mídia', 'Campanha', 'Conteúdo UTM', 'Visitantes', 'Sessões', 'Sessões engajadas', 'Engajamento', 'Cliques na loja'].map(label => <th key={label} style={{ padding: '8px', borderBottom: '1px solid #d4d9ce' }}>{label}</th>)}</tr></thead>
+            <tbody>{summary.acquisition.map((row, i) => <tr key={i}>
+              <td style={{ padding: 8, overflowWrap: 'anywhere' }}>{row.source === '(direct)' && row.medium === '(none)' ? 'Acesso direto' : `${row.source} / ${row.medium}`}{acquisitionLabel(row.source, row.medium) && <><br /><strong>{acquisitionLabel(row.source, row.medium)}</strong></>}</td>
+              <td style={{ padding: 8, overflowWrap: 'anywhere' }}>{row.campaign}</td><td style={{ padding: 8, overflowWrap: 'anywhere' }}>{row.content}</td>
+              <td style={{ padding: 8 }}>{row.visitors.toLocaleString('pt-BR')}</td><td style={{ padding: 8 }}>{row.sessions.toLocaleString('pt-BR')}</td><td style={{ padding: 8 }}>{row.engagedSessions.toLocaleString('pt-BR')}</td>
+              <td style={{ padding: 8 }}>{row.engagementRate === null ? '—' : `${(row.engagementRate * 100).toLocaleString('pt-BR', { maximumFractionDigits: 1 })}%`}</td><td style={{ padding: 8 }}>{row.storeClicks === null ? 'Indisponível' : row.storeClicks.toLocaleString('pt-BR')}</td>
+            </tr>)}</tbody>
+          </table></div>}
+          <p style={{ color: '#66705f', fontSize: 12, marginBottom: 0 }}>Dados atribuídos à sessão pelo GA4. Visitantes podem aparecer em mais de uma linha. Taxa de engajamento = sessões engajadas ÷ sessões. Cliques representam o evento de ida à loja, não vendas. A classificação de mídia depende dos parâmetros recebidos.</p>
         </div>}
         {summary?.subjectToThresholding && <p role="status" style={{ marginTop: 16, color: '#8a5d30', lineHeight: 1.5 }}>O Google Analytics aplicou limites de privacidade; alguns dados podem não aparecer.</p>}
       </>}
+      </div>
     </section>
   );
 }

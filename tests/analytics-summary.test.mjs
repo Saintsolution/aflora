@@ -4,7 +4,7 @@ import { createAnalyticsSummary } from '../netlify/functions/analytics-summary.m
 const env = { SUPABASE_URL:'https://pgzxphalazwsgizfsvkz.supabase.co', SUPABASE_PUBLISHABLE_KEY:'sb_publishable_test', AFLORA_GA_CLIENT_ID:'client', AFLORA_GA_CLIENT_SECRET:'secret', AFLORA_GA_REFRESH_TOKEN:'refresh' };
 const event = { httpMethod:'POST', headers:{ origin:'https://aflorapreservada.com.br', authorization:'Bearer test.jwt', 'content-type':'application/json' }, body:'{}' };
 const metrics = ['totalUsers','sessions','screenPageViews'];
-function setup({admin=true, tokenStatus=200, invalid=false, userStatus=200, config=env, empty=false, optionalFail=false}={}) {
+function setup({admin=true, tokenStatus=200, invalid=false, userStatus=200, config=env, empty=false, optionalFail=false, videoFail=false, videoRows=null, acquisitionRows=null, clickRows=null, acquisitionFail=false, clicksFail=false, clicksThreshold=false}={}) {
  const calls=[];
  const handler=createAnalyticsSummary({env:config, fetchImpl:async (url,options)=>{
   calls.push({url,options});
@@ -12,10 +12,18 @@ function setup({admin=true, tokenStatus=200, invalid=false, userStatus=200, conf
   if(url.endsWith('/rpc/is_admin')) return Response.json(admin);
   if(url.includes('oauth2.googleapis.com')) return Response.json({access_token:'access'}, {status:tokenStatus});
   const body=JSON.parse(options.body), dims=body.dimensions?.map(x=>x.name) ?? [], names=body.metrics.map(x=>x.name);
+  if(dims.includes('sessionCampaignName')) {
+   const isClicks=!!body.dimensionFilter;
+   if((isClicks && clicksFail) || (!isClicks && acquisitionFail)) return Response.json({}, {status:400});
+   const rows=(isClicks ? clickRows : acquisitionRows);
+   if(rows) return Response.json({metricHeaders:names.map(name=>({name})),dimensionHeaders:dims.map(name=>({name})),rowCount:rows.length,rows:rows.map(({dims,values})=>({dimensionValues:dims.map(value=>({value})),metricValues:values.map(value=>({value:String(value)}))})),metadata:{subjectToThresholding:isClicks && clicksThreshold}});
+  }
+  if(videoFail && dims.includes('customEvent:video_id')) return Response.json({}, {status:400});
+  if(videoRows && dims.includes('customEvent:video_id')) return Response.json({metricHeaders:names.map(name=>({name})),dimensionHeaders:dims.map(name=>({name})),rowCount:videoRows.length,rows:videoRows.map(([event,id,title,percent,value])=>({dimensionValues:[event,id,title,percent].map(value=>({value})),metricValues:[{value:String(value)}]}))});
   if(optionalFail && dims.includes('customEvent:item_id')) return Response.json({}, {status:400});
   if(empty) return Response.json({metricHeaders:names.map(name=>({name})), ...(dims.length?{dimensionHeaders:dims.map(name=>({name}))}:{}), rowCount:0});
   const values=names.map((_,i)=>({value:invalid?'secret':String(i+2)}));
-  return Response.json({metricHeaders:names.map(name=>({name})), ...(dims.length?{dimensionHeaders:dims.map(name=>({name}))}:{}), rowCount:1, rows:[{metricValues:values,...(dims.length?{dimensionValues:dims.map(name=>({value:name==='date'?'20261210':name==='sessionSource'?'google':name==='eventName'?(dims.includes('customEvent:item_id')?'item_impression':dims.includes('customEvent:collection_id')?'collection_view':'store_click'):name==='customEvent:item_id'?'a1234567-1234-4321-abcd-123456789abc':name==='customEvent:item_name'?'Peça':name==='customEvent:collection_id'?'agua':name==='customEvent:collection_name'?'Água':'organic'}))}:{})}], metadata:{timeZone:'America/Sao_Paulo'}});
+  return Response.json({metricHeaders:names.map(name=>({name})), ...(dims.length?{dimensionHeaders:dims.map(name=>({name}))}:{}), rowCount:1, rows:[{metricValues:values,...(dims.length?{dimensionValues:dims.map(name=>({value:name==='date'?'20261210':name==='sessionSource'?'google':name==='eventName'?(dims.includes('customEvent:video_id')?'video_start':dims.includes('customEvent:item_id')?'item_impression':dims.includes('customEvent:collection_id')?'collection_view':'store_click'):name==='customEvent:video_id'?'video01':name==='customEvent:video_title'?'Vídeo':name==='customEvent:video_percent'?'(not set)':name==='customEvent:item_id'?'a1234567-1234-4321-abcd-123456789abc':name==='customEvent:item_name'?'Peça':name==='customEvent:collection_id'?'agua':name==='customEvent:collection_name'?'Água':'organic'}))}:{})}], metadata:{timeZone:'America/Sao_Paulo'}});
  }}); return {handler,calls};
 }
 test('protege a função e rejeita períodos e parâmetros inválidos',async()=>{
@@ -29,7 +37,7 @@ test('consulta totais, série diária e origens para cada período permitido',as
   const data=JSON.parse(result.body); assert.equal(data.period.start,start); assert.deepEqual([data.visitors,data.sessions,data.views],[2,3,4]);
   assert.deepEqual(data.daily,[{date:'20261210',visitors:2,sessions:3,views:4}]); assert.deepEqual(data.sources,[{source:'google',medium:'organic',sessions:2}]);
   const token=calls.find(c=>c.url.includes('oauth2')); assert.equal(new URLSearchParams(token.options.body).get('grant_type'),'refresh_token');
-  const reports=calls.filter(c=>c.url.includes('analyticsdata')); assert.equal(reports.length,6);
+  const reports=calls.filter(c=>c.url.includes('analyticsdata')); assert.equal(reports.length,9);
   for(const report of reports){ assert.equal(report.url,'https://analyticsdata.googleapis.com/v1beta/properties/567750520:runReport'); assert.equal(JSON.parse(report.options.body).dateRanges[0].startDate,start); }
   assert.deepEqual(JSON.parse(reports[0].options.body).metrics.map(m=>m.name),metrics);
   assert.deepEqual(data.products,[{id:'a1234567-1234-4321-abcd-123456789abc',name:'Peça',impressions:2,clicks:0,ctr:0}]);
@@ -49,3 +57,29 @@ test('resultado vazio e dimensão indisponível preservam o resumo',async()=>{
  const unavailable=JSON.parse((await setup({optionalFail:true}).handler(event)).body); assert.equal(unavailable.products,null); assert.equal(unavailable.visitors,2);
 });
 test('configuração ausente é recusada sem chamar Google',async()=>{ const {handler,calls}=setup({config:{...env,AFLORA_GA_REFRESH_TOKEN:''}}); assert.equal((await handler(event)).statusCode,503); assert.ok(calls.every(c=>c.url.startsWith(env.SUPABASE_URL))); });
+
+test('agrega eventos de vídeo e calcula taxas sem dividir por zero',async()=>{
+ const rows=[['video_start','v1','Vídeo','(not set)',10],['video_progress','v1','Vídeo','25',8],['video_progress','v1','Vídeo','50',6],['video_progress','v1','Vídeo','75',4],['video_complete','v1','Vídeo','(not set)',3],['cta_impression','v1','Vídeo','(not set)',4],['cta_click','v1','Vídeo','(not set)',2],['video_complete','v2','Outro','(not set)',1]];
+ const {handler,calls}=setup({videoRows:rows}); const data=JSON.parse((await handler({...event,body:'{"period":"30"}'})).body);
+ assert.deepEqual(data.videos[0],{id:'v1',title:'Vídeo',plays:10,progress25:8,progress50:6,progress75:4,completions:3,ctaImpressions:4,ctaClicks:2,completionRate:.3,clickRate:.5});
+ assert.equal(data.videos[1].completionRate,null); assert.equal(data.videos[1].clickRate,null);
+ const req=JSON.parse(calls.find(c=>c.url.includes('analyticsdata') && JSON.parse(c.options.body).dimensions?.some(d=>d.name==='customEvent:video_id')).options.body);
+ assert.equal(req.dateRanges[0].startDate,'29daysAgo'); assert.deepEqual(req.dimensionFilter.filter.inListFilter.values,['video_start','video_progress','video_complete','cta_impression','cta_click']);
+});
+test('vídeos indisponíveis ou marcos sem identificação não inventam números',async()=>{
+ for(const opts of [{videoFail:true},{videoRows:[['video_progress','v1','Vídeo','(not set)',2]]},{videoRows:[['video_start','(not set)','Vídeo','(not set)',2]]}]) {const data=JSON.parse((await setup(opts).handler(event)).body); assert.equal(data.videos,null); assert.equal(data.visitors,2);}
+ assert.deepEqual(JSON.parse((await setup({empty:true}).handler(event)).body).videos,[]);
+});
+
+test('consulta aquisição e associa cliques pela combinação de dimensões de sessão',async()=>{
+ const dims=['instagram','cpc','primavera','arte1']; const dims2=['facebook','organic','colecao','arte2'];
+ const {handler,calls}=setup({acquisitionRows:[{dims,values:[9,10,7]},{dims:dims2,values:[1,0,0]}],clickRows:[{dims,values:[3]}]});
+ const data=JSON.parse((await handler({...event,body:'{"period":"90"}'})).body);
+ assert.deepEqual(data.acquisition,[{source:'instagram',medium:'cpc',campaign:'primavera',content:'arte1',visitors:9,sessions:10,engagedSessions:7,engagementRate:.7,storeClicks:3},{source:'facebook',medium:'organic',campaign:'colecao',content:'arte2',visitors:1,sessions:0,engagedSessions:0,engagementRate:null,storeClicks:0}]);
+ const reports=calls.filter(c=>c.url.includes('analyticsdata')).map(c=>JSON.parse(c.options.body)).filter(b=>b.dimensions?.some(d=>d.name==='sessionCampaignName')); assert.equal(reports.length,2); assert.ok(reports.every(r=>r.dateRanges[0].startDate==='89daysAgo')); assert.deepEqual(reports[1].dimensionFilter.filter.inListFilter.values,['store_click']);
+});
+test('falhas e limites do GA4 não inventam cliques ou suprimem módulos anteriores',async()=>{
+ const acquisitionRows=[{dims:['instagram','social','campanha','conteudo'],values:[1,1,1]}];
+ for(const opts of [{clicksFail:true},{clicksThreshold:true,clickRows:[]}]) { const data=JSON.parse((await setup({...opts,acquisitionRows}).handler(event)).body); assert.equal(data.acquisition[0].storeClicks,null); assert.equal(data.visitors,2); }
+ const unavailable=JSON.parse((await setup({acquisitionFail:true}).handler(event)).body); assert.equal(unavailable.acquisition,null); assert.equal(unavailable.visitors,2);
+});

@@ -97,10 +97,21 @@ export function createAnalyticsSummary({ env = process.env, fetchImpl = fetch } 
           return report;
         } catch { console.info('[analytics-summary]', stage, 'unavailable'); return null; }
       };
-      const [productReport, collectionReport, storeReport] = await Promise.all([
+      const acquisitionDimensions = ['sessionSource', 'sessionMedium', 'sessionCampaignName', 'sessionManualAdContent'];
+      const optionalAcquisition = async (stage, metrics, events) => {
+        try {
+          const report = await runReport(stage, acquisitionDimensions, metrics, 10000, events);
+          if (report.data.rowCount > report.rows.length) throw new Error('incomplete_report');
+          return report;
+        } catch { console.info('[analytics-summary]', stage, 'unavailable'); return null; }
+      };
+      const [productReport, collectionReport, storeReport, videoReport, acquisitionReport, acquisitionClicks] = await Promise.all([
         optional('products', ['eventName', 'customEvent:item_id', 'customEvent:item_name'], ['item_impression', 'item_click']),
         optional('collections', ['eventName', 'customEvent:collection_id', 'customEvent:collection_name'], ['collection_view']),
         optional('store_clicks', ['eventName'], ['store_click']),
+        optional('videos', ['eventName', 'customEvent:video_id', 'customEvent:video_title', 'customEvent:video_percent'], ['video_start', 'video_progress', 'video_complete', 'cta_impression', 'cta_click']),
+        optionalAcquisition('acquisition', ['totalUsers', 'sessions', 'engagedSessions']),
+        optionalAcquisition('acquisition_clicks', ['eventCount'], ['store_click']),
       ]);
       const productsById = new Map();
       for (const row of productReport?.rows ?? []) {
@@ -120,12 +131,40 @@ export function createAnalyticsSummary({ env = process.env, fetchImpl = fetch } 
       }
       const collections = collectionReport ? [...collectionsById.values()].sort((a,b) => b.views - a.views) : null;
       const storeClicks = storeReport ? storeReport.rows.filter(row => row.dims[0] === 'store_click').reduce((sum, row) => sum + row.values[0], 0) : null;
+      const videoEvents = { video_start: 'plays', video_complete: 'completions', cta_impression: 'ctaImpressions', cta_click: 'ctaClicks' };
+      const videosById = new Map();
+      let videosValid = Boolean(videoReport);
+      for (const row of videoReport?.rows ?? []) {
+        const [event, id, title, percent] = row.dims;
+        if (!id || id === '(not set)' || !title || title === '(not set)' || (event === 'video_progress' && !['25', '50', '75'].includes(percent))) { videosValid = false; break; }
+        if (!(event in videoEvents) && event !== 'video_progress') { videosValid = false; break; }
+        const video = videosById.get(id) ?? { id, title, plays: 0, progress25: 0, progress50: 0, progress75: 0, completions: 0, ctaImpressions: 0, ctaClicks: 0 };
+        const field = event === 'video_progress' ? `progress${percent}` : videoEvents[event];
+        video[field] += row.values[0];
+        if (!Number.isSafeInteger(video[field])) { videosValid = false; break; }
+        videosById.set(id, video);
+      }
+      const videos = videosValid ? [...videosById.values()].map(video => ({ ...video,
+        completionRate: video.plays ? video.completions / video.plays : null,
+        clickRate: video.ctaImpressions ? video.ctaClicks / video.ctaImpressions : null,
+      })).sort((a, b) => b.plays - a.plays) : null;
+      const clicksUsable = acquisitionClicks && !acquisitionClicks.data.metadata?.subjectToThresholding;
+      const clickCounts = new Map();
+      if (clicksUsable) for (const row of acquisitionClicks.rows) {
+        const key = JSON.stringify(row.dims);
+        clickCounts.set(key, (clickCounts.get(key) ?? 0) + row.values[0]);
+      }
+      const acquisition = acquisitionReport ? acquisitionReport.rows.map(({ dims, values: v }) => ({
+        source: dims[0], medium: dims[1], campaign: dims[2], content: dims[3],
+        visitors: v[0], sessions: v[1], engagedSessions: v[2], engagementRate: v[1] ? v[2] / v[1] : null,
+        storeClicks: clicksUsable ? (clickCounts.get(JSON.stringify(dims)) ?? 0) : null,
+      })) : null;
       return reply(200, { ok: true, period: { start, end: 'today', timeZone: total.data.metadata?.timeZone ?? null },
         visitors: values[0], sessions: values[1], views: values[2],
         daily: daily.rows.map(({ dims, values: v }) => ({ date: dims[0], visitors: v[0], sessions: v[1], views: v[2] })).sort((a, b) => a.date.localeCompare(b.date)),
         sources: sources.rows.map(({ dims, values: v }) => ({ source: dims[0], medium: dims[1], sessions: v[0] })),
-        products, collections, storeClicks,
-        subjectToThresholding: [total, daily, sources, productReport, collectionReport, storeReport].some(report => report?.data.metadata?.subjectToThresholding === true) });
+        products, collections, storeClicks, videos, acquisition,
+        subjectToThresholding: [total, daily, sources, productReport, collectionReport, storeReport, videoReport, acquisitionReport, acquisitionClicks].some(report => report?.data.metadata?.subjectToThresholding === true) });
     } catch { console.info('[analytics-summary] report error'); return reply(502, { error: 'analytics_upstream_failed' }); }
   };
 }

@@ -1,0 +1,36 @@
+.marketing-panel {
+  margin-top: 32px;
+  padding: clamp(18px, 3vw, 32px);
+  background: #f8f4ec;
+  border: 1px solid rgba(38, 50, 31, .14);
+  min-width: 0;
+}
+.marketing-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  border-bottom: 1px solid #d9ddcf;
+  margin: 0 0 20px;
+}
+.marketing-tabs button {
+  border: 0;
+  border-bottom: 3px solid transparent;
+  padding: 12px 15px;
+  background: transparent;
+  color: #66705f;
+  cursor: pointer;
+  font: inherit;
+  font-size: .82rem;
+}
+.marketing-tabs button[aria-selected='true'] {
+  color: #26321f;
+  border-bottom-color: #71845e;
+  font-weight: 600;
+}
+.marketing-tabs button:focus-visible { outline: 2px solid #71845e; outline-offset: -2px; }
+.marketing-products li { border-bottom: 1px solid #eceee7; min-height: 88px; overflow-wrap: anywhere; }
+.marketing-card { border: 1px solid rgba(38, 50, 31, .1); }
+@media (max-width: 540px) {
+  .marketing-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .marketing-tabs button { padding: 10px 6px; font-size: .75rem; }
+}
